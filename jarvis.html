@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+<title>Jarvis</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ===== TELA 1: BOOT ===== -->
+  <div id="boot-screen">
+    <div class="boot-name">JARVIS</div>
+    <div class="boot-hr"></div>
+    <div class="boot-status">SINCRONIZANDO DADOS...</div>
+    <div class="boot-version">v5.0 · REBUILD</div>
+  </div>
+
+  <!-- ===== TELA 2: ATIVAÇÃO ===== -->
+  <div id="activation-screen">
+    <div class="act-name">JARVIS</div>
+    <button id="activate-btn">► ATIVAR SISTEMA</button>
+    <div class="act-hint">CLIQUE PARA INICIAR</div>
+  </div>
+
+  <!-- ===== APP ===== -->
+  <div id="app">
+    <div class="topbar">
+      <div class="brand">JARVIS</div>
+      <div class="key-row">
+        <input id="api-key-input" type="password" placeholder="Cole sua API key da Anthropic">
+        <button id="save-key-btn">SALVAR</button>
+        <span id="key-status" class="key-status no">SEM CHAVE</span>
+      </div>
+    </div>
+
+    <div class="core-wrap">
+      <button id="orb-btn" title="Clique para falar">
+        <div id="orb" class="orb idle"></div>
+      </button>
+      <div class="assist-name">JARVIS</div>
+      <div id="status-line" class="status-line">AGUARDANDO "EI JARVIS"</div>
+
+      <div class="dialog">
+        <div id="said-line" class="said"></div>
+        <div id="resp-line" class="resp"></div>
+      </div>
+
+      <div class="controls">
+        <button id="mic-btn">🎙️ Falar</button>
+        <button id="stop-btn">⏹️ Interromper</button>
+      </div>
+
+      <div class="text-input-row">
+        <input id="text-input" type="text" placeholder="ou digite e tecle Enter">
+        <button id="text-send-btn">Enviar</button>
+      </div>
+    </div>
+
+    <!-- ===== SECOND BRAIN ===== -->
+    <div class="brain-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🧠 SECOND BRAIN</div>
+          <div class="brain-sub">o contexto vivo que molda cada resposta do Jarvis</div>
+        </div>
+        <div class="brain-right">
+          <span id="brain-count" class="brain-count">0 notas · 0 áreas</span>
+          <button id="add-note-btn" class="icon-btn" title="Nova nota">+</button>
+          <button id="reload-graph-btn" class="icon-btn" title="Recarregar">↻</button>
+        </div>
+      </div>
+      <div id="graph-container"></div>
+      <div id="legend" class="legend"></div>
+    </div>
+  </div>
+
+  <!-- ===== MODAL DE NOTA ===== -->
+  <div id="note-modal">
+    <div class="modal-box">
+      <h3 id="modal-title">Nova nota</h3>
+      <label>Título</label>
+      <input id="note-title-input" type="text" maxlength="40">
+      <label>Área</label>
+      <select id="note-area-input">
+        <option value="metas">Metas</option>
+        <option value="trabalho">Carreira</option>
+        <option value="projetos">Projetos</option>
+        <option value="financas">Finanças</option>
+        <option value="aprendizado">Aprendizado</option>
+        <option value="saude">Saúde</option>
+        <option value="relacoes">Relações</option>
+        <option value="meta">Outro</option>
+      </select>
+      <label>Conteúdo</label>
+      <textarea id="note-body-input"></textarea>
+      <div class="modal-actions">
+        <div class="left">
+          <button id="note-delete-btn" class="btn danger">Excluir</button>
+        </div>
+        <div>
+          <button id="note-cancel-btn" class="btn">Cancelar</button>
+          <button id="note-save-btn" class="btn primary">Salvar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="app.js"></script>
+</body>
+</html>

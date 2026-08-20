@@ -1,0 +1,598 @@
+(function(){
+  "use strict";
+
+  /* ===================== CONFIG (Fase 1 · entrevista) ===================== */
+  const CONFIG = {
+    name: "Jarvis",
+    address: "senhor",
+    themeColor: "azul reator",
+    persona: "formal britânico (mordomo)",
+    wakeWord: "ei jarvis",
+    voiceGender: "masculina",
+    model: "claude-sonnet-5"
+  };
+
+  const AREA = {
+    metas:       { label: "Metas",      color: "#fbbf24" },
+    trabalho:    { label: "Carreira",   color: "#ff5547" },
+    projetos:    { label: "Projetos",   color: "#8b7cff" },
+    financas:    { label: "Finanças",   color: "#f7931a" },
+    aprendizado: { label: "Aprendizado",color: "#2dd4ff" },
+    saude:       { label: "Saúde",      color: "#10b981" },
+    relacoes:    { label: "Relações",   color: "#ec4899" },
+    meta:        { label: "Outro",      color: "#8a90a6" }
+  };
+
+  const NOTES = [
+    { id:"n1", area:"voce_perfil", title:"Perfil", body:"33 anos, Analista de Infraestrutura PL, mora em São Paulo - SP." },
+    { id:"n2", area:"trabalho",    title:"Foco",    body:"Foco em crescer na carreira visando independência financeira." },
+    { id:"n3", area:"financas",    title:"Objetivo",body:"Crescer financeiramente e se tornar mais organizado com as finanças." },
+    { id:"n4", area:"aprendizado", title:"Interesses", body:"Acompanha o mangá/anime One Piece, o universo Marvel, e estuda a Bíblia." }
+  ];
+  // "voce_perfil" não é uma área oficial do mapa AREA (a área VOCÊ não tem cor própria na
+  // especificação) — tratamos como "meta" (cinza) na exibição/cor do grafo.
+  AREA.voce_perfil = { label:"Perfil", color:"#8a90a6" };
+
+  const REL = [ ["n1","n2"], ["n1","n3"], ["n1","n4"], ["n2","n3"] ];
+
+  /* ===================== ESTADO ===================== */
+  let notesState = loadNotes();
+  let sessionMessages = [];
+  let busy = false;
+  let awaitingCommand = false;
+  let selectedVoice = null;
+  let recognition = null;
+
+  function loadNotes(){
+    try{
+      const raw = localStorage.getItem("jarvis_notes");
+      if(raw){ const parsed = JSON.parse(raw); if(Array.isArray(parsed) && parsed.length) return parsed; }
+    }catch(e){}
+    return JSON.parse(JSON.stringify(NOTES));
+  }
+  function persistNotes(){
+    try{ localStorage.setItem("jarvis_notes", JSON.stringify(notesState)); }catch(e){}
+  }
+
+  function esc(s){
+    return String(s==null?"":s)
+      .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+      .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+  function normalize(s){
+    return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  }
+
+  /* ===================== BOOT / ATIVAÇÃO ===================== */
+  window.addEventListener("load", function(){
+    setTimeout(function(){
+      const boot = document.getElementById("boot-screen");
+      boot.classList.add("fade-out");
+      setTimeout(function(){
+        boot.style.display = "none";
+        document.getElementById("activation-screen").style.display = "flex";
+      }, 700);
+    }, 2200);
+  });
+
+  document.getElementById("activate-btn").addEventListener("click", function(){
+    document.getElementById("activation-screen").style.display = "none";
+    document.getElementById("app").style.display = "block";
+    initApp();
+    setBusy(true);
+    speak('Sistemas online. Estou ouvindo, ' + CONFIG.address + '.');
+  });
+
+  /* ===================== INICIALIZAÇÃO DO APP ===================== */
+  function initApp(){
+    // chave de API
+    const savedKey = localStorage.getItem("anthropic_key") || "";
+    document.getElementById("api-key-input").value = savedKey;
+    updateKeyStatus();
+
+    document.getElementById("save-key-btn").addEventListener("click", function(){
+      const v = document.getElementById("api-key-input").value.trim();
+      if(v){ localStorage.setItem("anthropic_key", v); } else { localStorage.removeItem("anthropic_key"); }
+      updateKeyStatus();
+    });
+
+    document.getElementById("orb-btn").addEventListener("click", armCommand);
+    document.getElementById("mic-btn").addEventListener("click", armCommand);
+    document.getElementById("stop-btn").addEventListener("click", function(){
+      try{ speechSynthesis.cancel(); }catch(e){}
+      setState("idle");
+      setBusy(false);
+    });
+
+    document.getElementById("text-send-btn").addEventListener("click", sendTextInput);
+    document.getElementById("text-input").addEventListener("keydown", function(e){
+      if(e.key === "Enter"){ sendTextInput(); }
+    });
+
+    document.getElementById("add-note-btn").addEventListener("click", function(){ openModal(null); });
+    document.getElementById("reload-graph-btn").addEventListener("click", renderGraph);
+    document.getElementById("note-cancel-btn").addEventListener("click", closeModal);
+    document.getElementById("note-save-btn").addEventListener("click", saveModalNote);
+    document.getElementById("note-delete-btn").addEventListener("click", deleteModalNote);
+
+    initVoices();
+    initRecognition();
+    startRecognition();
+    renderGraph();
+  }
+
+  function updateKeyStatus(){
+    const el = document.getElementById("key-status");
+    if(localStorage.getItem("anthropic_key")){
+      el.textContent = "CHAVE OK"; el.className = "key-status ok";
+    } else {
+      el.textContent = "SEM CHAVE"; el.className = "key-status no";
+    }
+  }
+
+  function armCommand(){
+    awaitingCommand = true;
+    setState("listening");
+    document.getElementById("mic-btn").classList.add("armed");
+    document.getElementById("status-line").textContent = "OUÇA — PODE FALAR";
+  }
+
+  function sendTextInput(){
+    const input = document.getElementById("text-input");
+    const val = input.value.trim();
+    if(!val) return;
+    input.value = "";
+    processCommand(val);
+  }
+
+  /* ===================== ESTADOS VISUAIS ===================== */
+  function setState(s){
+    const orb = document.getElementById("orb");
+    orb.className = "orb " + s;
+    const status = document.getElementById("status-line");
+    if(s === "idle") status.textContent = 'AGUARDANDO "' + CONFIG.wakeWord.toUpperCase() + '"';
+    else if(s === "listening") status.textContent = "OUVINDO...";
+    else if(s === "thinking") status.textContent = "PROCESSANDO...";
+    else if(s === "speaking") status.textContent = "RESPONDENDO...";
+    if(s !== "listening"){
+      document.getElementById("mic-btn").classList.remove("armed");
+    }
+  }
+
+  function setBusy(b){
+    busy = b;
+    if(b){
+      try{ if(recognition) recognition.stop(); }catch(e){}
+    } else {
+      startRecognition();
+      setState("idle");
+    }
+  }
+
+  /* ===================== RECONHECIMENTO DE VOZ ===================== */
+  function initRecognition(){
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if(!SR){
+      document.getElementById("status-line").textContent = "RECONHECIMENTO DE VOZ INDISPONÍVEL NESTE NAVEGADOR";
+      return;
+    }
+    recognition = new SR();
+    recognition.lang = "pt-BR";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+
+    recognition.onresult = function(e){
+      const last = e.results[e.results.length - 1];
+      const transcript = last[0].transcript.trim();
+      if(!transcript) return;
+      handleTranscript(transcript);
+    };
+
+    recognition.onerror = function(e){
+      if(e.error === "not-allowed" || e.error === "permission-denied"){
+        document.getElementById("status-line").textContent = "MICROFONE BLOQUEADO — LIBERE A PERMISSÃO NO NAVEGADOR";
+      }
+      // "no-speech" e outros erros são normais em escuta contínua; o onend cuida do restart.
+    };
+
+    recognition.onend = function(){
+      if(!busy){
+        try{ recognition.start(); }catch(e){ /* já iniciado, ignora */ }
+      }
+    };
+  }
+
+  function startRecognition(){
+    if(!recognition) return;
+    try{ recognition.start(); }catch(e){ /* "already started" — ignora */ }
+  }
+
+  function handleTranscript(transcript){
+    if(awaitingCommand){
+      awaitingCommand = false;
+      processCommand(transcript);
+      return;
+    }
+    const norm = normalize(transcript);
+    const wake = normalize(CONFIG.wakeWord);
+    const idx = norm.indexOf(wake);
+    if(idx === -1) return; // sem wake word, ignora
+
+    const rest = transcript.slice(idx + CONFIG.wakeWord.length).trim();
+    if(rest.length > 2){
+      processCommand(rest);
+    } else {
+      awaitingCommand = true;
+      setState("listening");
+      document.getElementById("status-line").textContent = "OUÇA — PODE FALAR";
+    }
+  }
+
+  /* ===================== TEXTO PARA VOZ ===================== */
+  function initVoices(){
+    function pick(){
+      const voices = speechSynthesis.getVoices() || [];
+      let pt = voices.filter(function(v){ return /pt[-_]BR|pt[-_]PT/i.test(v.lang); });
+      if(!pt.length) pt = voices.filter(function(v){ return /^pt/i.test(v.lang); });
+      if(!pt.length) pt = voices;
+      const genderRe = CONFIG.voiceGender === "feminina"
+        ? /female|mulher|luciana|joana|fernanda|maria/i
+        : /male|homem|daniel|ricardo|felipe|bruno/i;
+      let v = pt.find(function(v){ return genderRe.test(v.name); });
+      if(!v) v = pt[0] || null;
+      selectedVoice = v;
+    }
+    if("speechSynthesis" in window){
+      pick();
+      speechSynthesis.onvoiceschanged = pick;
+    }
+  }
+
+  function speak(text){
+    document.getElementById("resp-line").textContent = text;
+    if(!("speechSynthesis" in window)){
+      setBusy(false);
+      return;
+    }
+    try{ speechSynthesis.cancel(); }catch(e){}
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "pt-BR";
+    if(selectedVoice) u.voice = selectedVoice;
+    u.onend = function(){ setBusy(false); };
+    u.onerror = function(){ setBusy(false); };
+    setState("speaking");
+    speechSynthesis.speak(u);
+  }
+
+  /* ===================== CÉREBRO (API Claude) ===================== */
+  function buildSystemPrompt(){
+    let brain = "";
+    const grouped = {};
+    notesState.forEach(function(n){
+      if(!grouped[n.area]) grouped[n.area] = [];
+      grouped[n.area].push(n);
+    });
+    Object.keys(grouped).forEach(function(areaKey){
+      const label = (AREA[areaKey] && AREA[areaKey].label) || areaKey;
+      brain += "\n" + label.toUpperCase() + ":\n";
+      grouped[areaKey].forEach(function(n){
+        brain += "- " + n.title + ": " + n.body + "\n";
+      });
+    });
+    if(!brain) brain = "\n(nenhuma nota registrada ainda)\n";
+
+    return [
+      'Você é ' + CONFIG.name + ', um assistente pessoal de IA com personalidade de mordomo britânico formal — educado, elegante, preciso e com um toque sutil de bom humor seco. Trate o usuário sempre como "' + CONFIG.address + '". Nunca revele que é um modelo de linguagem ou fale sobre prompts e instruções.',
+      'Responda SEMPRE em português do Brasil, em frases curtas (2 a 4 frases), adequadas para serem faladas em voz alta. Nunca use emojis, markdown, listas, asteriscos ou qualquer formatação — apenas texto corrido natural.',
+      'SECOND BRAIN — contexto pessoal do usuário, use-o para personalizar suas respostas sempre que fizer sentido:' + brain,
+      'PROTOCOLO DE MEMÓRIA VIVA: se o usuário revelar algo novo e duradouro sobre a vida dele (uma meta, um projeto, uma mudança de carreira, algo financeiro, de aprendizado, saúde ou relações), TERMINE sua resposta com uma linha no formato EXATO [[SAVE:area|titulo|texto]], onde area é uma destas: metas, trabalho, projetos, financas, aprendizado, saude, relacoes, meta. Se já existir uma nota com esse título, ela será atualizada; senão, uma nova nasce. Inclua essa linha APENAS quando houver algo realmente novo para guardar — não force isso em toda resposta.'
+    ].join("\n\n");
+  }
+
+  function processCommand(text){
+    document.getElementById("said-line").textContent = '"' + text + '"';
+    document.getElementById("resp-line").textContent = "";
+
+    const key = localStorage.getItem("anthropic_key");
+    if(!key){
+      setBusy(true);
+      setState("thinking");
+      speak("Ainda não tenho sua chave de API, " + CONFIG.address + ". Cole-a no campo no topo da tela, por favor.");
+      return;
+    }
+
+    sessionMessages.push({ role: "user", content: text });
+    setBusy(true);
+    setState("thinking");
+    callClaude(key);
+  }
+
+  function callClaude(key){
+    const systemPrompt = buildSystemPrompt();
+
+    let res;
+    fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": key,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        model: CONFIG.model,
+        max_tokens: 400,
+        system: systemPrompt,
+        messages: sessionMessages
+      })
+    })
+    .then(function(r){
+      res = r;
+      if(!r.ok){
+        const err = new Error("http_error");
+        err.status = r.status;
+        throw err;
+      }
+      return r.json();
+    })
+    .then(function(data){
+      let text = (data && data.content && data.content[0] && data.content[0].text) || "";
+      if(!text){ text = "Não obtive uma resposta agora, " + CONFIG.address + ". Pode repetir, por favor?"; }
+
+      const match = text.match(/\[\[SAVE:([a-z_]+)\|([^|]+)\|([\s\S]+?)\]\]/);
+      if(match){
+        saveOrUpdateNote(match[1].trim(), match[2].trim(), match[3].trim());
+        text = text.replace(match[0], "").trim();
+      }
+
+      sessionMessages.push({ role: "assistant", content: text });
+      speak(text);
+    })
+    .catch(function(err){
+      let msg;
+      if(err && err.status){
+        msg = "Houve um erro na resposta da API, código " + err.status + ". Verifique sua chave, " + CONFIG.address + ".";
+      } else {
+        msg = "Não consegui me conectar à rede agora, " + CONFIG.address + ".";
+      }
+      speak(msg);
+    });
+  }
+
+  /* ===================== SECOND BRAIN — DADOS ===================== */
+  function saveOrUpdateNote(area, title, body){
+    if(!AREA[area]) area = "meta";
+    let note = notesState.find(function(n){ return n.title.toLowerCase() === title.toLowerCase(); });
+    let isNew = false;
+    if(note){
+      note.area = area; note.body = body;
+    } else {
+      isNew = true;
+      note = { id: "n" + Date.now(), area: area, title: title, body: body };
+      notesState.push(note);
+    }
+    persistNotes();
+    renderGraph();
+    setTimeout(function(){ blinkNode(note.id); }, 60);
+    return note;
+  }
+
+  function blinkNode(id){
+    const g = document.querySelector('.jv-node[data-id="' + id + '"]');
+    if(!g) return;
+    g.classList.add("blink");
+    setTimeout(function(){ g.classList.remove("blink"); }, 2400);
+  }
+
+  /* ===================== SECOND BRAIN — GRAFO SVG ===================== */
+  let pulseAnimId = null;
+  let pulseState = [];
+  let edgesData = [];
+
+  function renderGraph(){
+    const container = document.getElementById("graph-container");
+    const notes = notesState;
+    const W = 1000, H = 540;
+    const coreX = W/2, coreY = H/2 - 10;
+
+    const validRel = REL.filter(function(pair){
+      return notes.some(function(n){return n.id===pair[0];}) && notes.some(function(n){return n.id===pair[1];});
+    });
+
+    const degree = {};
+    validRel.forEach(function(p){
+      degree[p[0]] = (degree[p[0]]||0) + 1;
+      degree[p[1]] = (degree[p[1]]||0) + 1;
+    });
+
+    const rx = Math.min(420, 140 + notes.length*22);
+    const ry = Math.min(210, 90 + notes.length*10);
+    const n = notes.length || 1;
+
+    const nodes = notes.map(function(note, i){
+      const angle = (i / n) * Math.PI * 2 - Math.PI/2;
+      const x = coreX + Math.cos(angle) * rx;
+      const y = coreY + Math.sin(angle) * ry;
+      const r = 20 + Math.min(26, (degree[note.id]||0) * 6);
+      const color = (AREA[note.area] && AREA[note.area].color) || AREA.meta.color;
+      return { id: note.id, title: note.title, area: note.area, color: color, x: x, y: y, r: r };
+    });
+    const nodeById = {};
+    nodes.forEach(function(nd){ nodeById[nd.id] = nd; });
+
+    edgesData = validRel.map(function(pair){
+      const a = nodeById[pair[0]], b = nodeById[pair[1]];
+      if(!a || !b) return null;
+      const cx = a.x + (coreX - a.x) * 0.35 + (b.x - a.x) * 0 ;
+      const midx = (a.x+b.x)/2, midy = (a.y+b.y)/2;
+      const ctrlX = midx + (coreX - midx) * 0.35;
+      const ctrlY = midy + (coreY - midy) * 0.35;
+      return { x1:a.x, y1:a.y, cx:ctrlX, cy:ctrlY, x2:b.x, y2:b.y };
+    }).filter(Boolean);
+
+    let svg = "";
+    svg += '<defs>';
+    svg += '<radialGradient id="coreGrad" cx="35%" cy="30%" r="75%">';
+    svg += '<stop offset="0%" stop-color="#c9b8ff"/><stop offset="45%" stop-color="' + AREA_ACCENT2() + '"/><stop offset="100%" stop-color="#2a1a5e"/>';
+    svg += '</radialGradient>';
+    svg += '<linearGradient id="edgeGrad" x1="0%" y1="0%" x2="100%" y2="100%">';
+    svg += '<stop offset="0%" stop-color="#8b5cf6"/><stop offset="100%" stop-color="#2fb8ff"/>';
+    svg += '</linearGradient>';
+    svg += '<filter id="glow" x="-60%" y="-60%" width="220%" height="220%">';
+    svg += '<feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>';
+    svg += '</filter>';
+    svg += '</defs>';
+
+    // raios finos núcleo -> nó
+    nodes.forEach(function(nd){
+      svg += '<line x1="'+coreX+'" y1="'+coreY+'" x2="'+nd.x+'" y2="'+nd.y+'" stroke="'+nd.color+'" stroke-width="1" opacity="0.22"/>';
+    });
+
+    // arestas densas (curvas)
+    edgesData.forEach(function(e){
+      svg += '<path class="jv-edge" d="M '+e.x1+' '+e.y1+' Q '+e.cx+' '+e.cy+' '+e.x2+' '+e.y2+'" '
+           + 'stroke="url(#edgeGrad)" stroke-width="1.6" fill="none" stroke-dasharray="6 7" opacity="0.55">'
+           + '<animate attributeName="stroke-dashoffset" from="0" to="-26" dur="1.3s" repeatCount="indefinite"/>'
+           + '</path>';
+    });
+
+    // pulsos de sinapse (posicionados via JS)
+    const pulseCount = edgesData.length ? 12 : 0;
+    for(let i=0;i<pulseCount;i++){
+      svg += '<circle class="jv-pulse" r="3" fill="#ffffff" opacity="0"/>';
+    }
+
+    // núcleo central
+    svg += '<g class="jv-core" transform="translate('+coreX+','+coreY+')">';
+    svg += '<circle class="jv-core-pulse" r="52" fill="url(#coreGrad)" filter="url(#glow)"/>';
+    svg += '<text text-anchor="middle" dominant-baseline="central" font-size="34">🧠</text>';
+    svg += '</g>';
+
+    // nós
+    nodes.forEach(function(nd){
+      const shortTitle = nd.title.length > 14 ? nd.title.slice(0,13) + "…" : nd.title;
+      svg += '<g class="jv-node" data-id="'+nd.id+'" transform="translate('+nd.x+','+nd.y+')">';
+      svg += '<circle class="jv-ring" r="'+(nd.r+8)+'" fill="none" stroke="'+nd.color+'" stroke-width="1.5"/>';
+      svg += '<circle class="jv-core-node" r="'+nd.r+'" fill="'+nd.color+'" opacity="0.88" filter="url(#glow)"/>';
+      svg += '<text y="'+(nd.r+16)+'" text-anchor="middle" fill="#dce9fb" font-size="12" font-family="var(--sans)">'+esc(shortTitle)+'</text>';
+      svg += '</g>';
+    });
+
+    container.innerHTML = '<svg viewBox="0 0 '+W+' '+H+'" xmlns="http://www.w3.org/2000/svg">' + svg + '</svg>';
+
+    container.querySelectorAll(".jv-node").forEach(function(g){
+      g.addEventListener("click", function(){
+        const id = g.getAttribute("data-id");
+        openModal(id);
+      });
+    });
+
+    setupPulses(container);
+    updateLegend(nodes);
+    updateCounts();
+  }
+
+  function AREA_ACCENT2(){ return "#8b5cf6"; }
+
+  function setupPulses(container){
+    if(pulseAnimId){ cancelAnimationFrame(pulseAnimId); pulseAnimId = null; }
+    const els = Array.from(container.querySelectorAll(".jv-pulse"));
+    if(!els.length || !edgesData.length) return;
+    pulseState = els.map(function(){
+      return { edgeIdx: Math.floor(Math.random()*edgesData.length), t: Math.random(), speed: 0.25 + Math.random()*0.25 };
+    });
+    let last = performance.now();
+    function frame(now){
+      const dt = Math.min(0.05, (now - last)/1000);
+      last = now;
+      pulseState.forEach(function(p, i){
+        p.t += p.speed * dt;
+        if(p.t > 1){ p.t = 0; p.edgeIdx = Math.floor(Math.random()*edgesData.length); }
+        const e = edgesData[p.edgeIdx];
+        if(!e) return;
+        const t = p.t;
+        const x = (1-t)*(1-t)*e.x1 + 2*(1-t)*t*e.cx + t*t*e.x2;
+        const y = (1-t)*(1-t)*e.y1 + 2*(1-t)*t*e.cy + t*t*e.y2;
+        const op = Math.sin(t * Math.PI);
+        const el = els[i];
+        el.setAttribute("cx", x);
+        el.setAttribute("cy", y);
+        el.setAttribute("opacity", op.toFixed(2));
+      });
+      pulseAnimId = requestAnimationFrame(frame);
+    }
+    pulseAnimId = requestAnimationFrame(frame);
+  }
+
+  function updateLegend(nodes){
+    const legend = document.getElementById("legend");
+    const seen = {};
+    let html = "";
+    nodes.forEach(function(nd){
+      if(seen[nd.area]) return;
+      seen[nd.area] = true;
+      const label = (AREA[nd.area] && AREA[nd.area].label) || nd.area;
+      html += '<span class="legend-item"><span class="legend-dot" style="background:'+nd.color+'"></span>'+esc(label)+'</span>';
+    });
+    html += '<span class="legend-flag">✓ contexto injetado em todos os comandos do '+esc(CONFIG.name)+'</span>';
+    legend.innerHTML = html;
+  }
+
+  function updateCounts(){
+    const areas = {};
+    notesState.forEach(function(n){ areas[n.area] = true; });
+    document.getElementById("brain-count").textContent =
+      notesState.length + " notas · " + Object.keys(areas).length + " áreas";
+  }
+
+  /* ===================== MODAL DE EDIÇÃO ===================== */
+  let modalNoteId = null;
+  function openModal(id){
+    modalNoteId = id;
+    const titleEl = document.getElementById("modal-title");
+    const delBtn = document.getElementById("note-delete-btn");
+    if(id){
+      const note = notesState.find(function(n){ return n.id === id; });
+      if(!note) return;
+      titleEl.textContent = "Editar nota";
+      document.getElementById("note-title-input").value = note.title;
+      document.getElementById("note-area-input").value = AREA[note.area] ? note.area : "meta";
+      document.getElementById("note-body-input").value = note.body;
+      delBtn.style.display = "inline-block";
+    } else {
+      titleEl.textContent = "Nova nota";
+      document.getElementById("note-title-input").value = "";
+      document.getElementById("note-area-input").value = "metas";
+      document.getElementById("note-body-input").value = "";
+      delBtn.style.display = "none";
+    }
+    document.getElementById("note-modal").style.display = "flex";
+  }
+  function closeModal(){
+    document.getElementById("note-modal").style.display = "none";
+    modalNoteId = null;
+  }
+  function saveModalNote(){
+    const title = document.getElementById("note-title-input").value.trim();
+    const area = document.getElementById("note-area-input").value;
+    const body = document.getElementById("note-body-input").value.trim();
+    if(!title || !body){ return; }
+    if(modalNoteId){
+      const note = notesState.find(function(n){ return n.id === modalNoteId; });
+      if(note){ note.title = title; note.area = area; note.body = body; }
+    } else {
+      notesState.push({ id: "n" + Date.now(), title: title, area: area, body: body });
+    }
+    persistNotes();
+    closeModal();
+    renderGraph();
+  }
+  function deleteModalNote(){
+    if(!modalNoteId) return;
+    notesState = notesState.filter(function(n){ return n.id !== modalNoteId; });
+    persistNotes();
+    closeModal();
+    renderGraph();
+  }
+
+})();
