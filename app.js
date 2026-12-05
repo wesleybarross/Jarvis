@@ -9,7 +9,7 @@
     persona: "formal britânico (mordomo)",
     wakeWord: "ei jarvis",
     voiceGender: "masculina",
-    model: "claude-sonnet-5"
+    model: "claude-sonnet-5-5"
   };
 
   const AREA = {
@@ -310,7 +310,12 @@
   function callClaude(key){
     const systemPrompt = buildSystemPrompt();
 
-    let res;
+    // Mantém o histórico enxuto: no máximo as últimas 10 trocas (20 mensagens),
+    // para não estourar o contexto nem o custo a cada chamada.
+    if(sessionMessages.length > 20){
+      sessionMessages = sessionMessages.slice(-20);
+    }
+
     fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -327,16 +332,26 @@
       })
     })
     .then(function(r){
-      res = r;
       if(!r.ok){
-        const err = new Error("http_error");
-        err.status = r.status;
-        throw err;
+        // Lê o corpo do erro para dizer exatamente o que aconteceu,
+        // em vez de um "erro genérico".
+        return r.json().catch(function(){ return null; }).then(function(data){
+          const err = new Error("http_error");
+          err.status = r.status;
+          err.detail = (data && data.error && data.error.message) || "";
+          throw err;
+        });
       }
       return r.json();
     })
     .then(function(data){
-      let text = (data && data.content && data.content[0] && data.content[0].text) || "";
+      // A resposta pode trazer blocos de thinking antes do texto;
+      // procura o primeiro bloco de texto de verdade.
+      let text = "";
+      if(data && Array.isArray(data.content)){
+        const block = data.content.find(function(b){ return b && b.type === "text" && b.text; });
+        text = block ? block.text : "";
+      }
       if(!text){ text = "Não obtive uma resposta agora, " + CONFIG.address + ". Pode repetir, por favor?"; }
 
       const match = text.match(/\[\[SAVE:([a-z_]+)\|([^|]+)\|([\s\S]+?)\]\]/);
@@ -350,7 +365,17 @@
     })
     .catch(function(err){
       let msg;
-      if(err && err.status){
+      if(err && err.status === 401){
+        msg = "Sua chave de API foi recusada, " + CONFIG.address + ". Confira a chave no campo no topo da tela.";
+      } else if(err && err.status === 404){
+        msg = "O modelo " + CONFIG.model + " não foi encontrado. Ele pode ter sido aposentado — atualize o modelo nas configurações.";
+      } else if(err && err.status === 429){
+        msg = "Atingimos o limite de uso da API agora, " + CONFIG.address + ". Aguarde um pouco e tente de novo.";
+      } else if(err && err.status === 529){
+        msg = "A API está sobrecarregada agora, " + CONFIG.address + ". Tente novamente em instantes.";
+      } else if(err && err.status === 400){
+        msg = "A requisição foi rejeitada pela API" + (err.detail ? ": " + err.detail : "") + ".";
+      } else if(err && err.status){
         msg = "Houve um erro na resposta da API, código " + err.status + ". Verifique sua chave, " + CONFIG.address + ".";
       } else {
         msg = "Não consegui me conectar à rede agora, " + CONFIG.address + ".";
