@@ -92,27 +92,32 @@
     }catch(e){}
   }
 
-  // Na abertura, busca as notas da nuvem. Se a nuvem estiver vazia e o
-  // celular já tiver notas, sobe as locais (migração da primeira vez).
+  // Na abertura, busca as notas da nuvem e MESCLA com as locais (nunca
+  // apaga nada): notas que só existem na nuvem entram, notas que só
+  // existem no celular sobem para a nuvem. Em caso de conflito no mesmo
+  // id, vale a versão local.
   function cloudLoadNotes(){
     if(!db) return;
     db.collection("jarvis_notes").get().then(function(snap){
+      const byId = {};
+      notesState.forEach(function(n){ byId[n.id] = n; });
+      let changed = false;
+      snap.forEach(function(doc){
+        const d = doc.data() || {};
+        if(d.title && d.body && !byId[doc.id]){
+          notesState.push({ id: doc.id, area: d.area || "meta", title: d.title, body: d.body });
+          changed = true;
+        }
+      });
       if(snap.empty){
         if(notesState.length){ cloudSaveNotes(); }
         return;
       }
-      const cloud = [];
-      snap.forEach(function(doc){
-        const d = doc.data() || {};
-        if(d.title && d.body){
-          cloud.push({ id: doc.id, area: d.area || "meta", title: d.title, body: d.body });
-        }
-      });
-      if(cloud.length){
-        notesState = cloud;
+      if(changed){
         try{ localStorage.setItem("jarvis_notes", JSON.stringify(notesState)); }catch(e){}
         renderGraph();
       }
+      cloudSaveNotes(); // sobe para a nuvem as notas que só existem localmente
     }).catch(function(){});
   }
 
