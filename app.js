@@ -9,7 +9,7 @@
     persona: "formal britânico (mordomo)",
     wakeWord: "ei jarvis",
     voiceGender: "masculina",
-    model: "claude-sonnet-5-5"
+    model: "gemini-2.5-flash"
   };
 
   const AREA = {
@@ -86,13 +86,13 @@
   /* ===================== INICIALIZAÇÃO DO APP ===================== */
   function initApp(){
     // chave de API
-    const savedKey = localStorage.getItem("anthropic_key") || "";
+    const savedKey = localStorage.getItem("gemini_key") || "";
     document.getElementById("api-key-input").value = savedKey;
     updateKeyStatus();
 
     document.getElementById("save-key-btn").addEventListener("click", function(){
       const v = document.getElementById("api-key-input").value.trim();
-      if(v){ localStorage.setItem("anthropic_key", v); } else { localStorage.removeItem("anthropic_key"); }
+      if(v){ localStorage.setItem("gemini_key", v); } else { localStorage.removeItem("gemini_key"); }
       updateKeyStatus();
     });
 
@@ -123,7 +123,7 @@
 
   function updateKeyStatus(){
     const el = document.getElementById("key-status");
-    if(localStorage.getItem("anthropic_key")){
+    if(localStorage.getItem("gemini_key")){
       el.textContent = "CHAVE OK"; el.className = "key-status ok";
     } else {
       el.textContent = "SEM CHAVE"; el.className = "key-status no";
@@ -264,7 +264,7 @@
     speechSynthesis.speak(u);
   }
 
-  /* ===================== CÉREBRO (API Claude) ===================== */
+  /* ===================== CÉREBRO (API Gemini — plano gratuito) ===================== */
   function buildSystemPrompt(){
     let brain = "";
     const grouped = {};
@@ -293,7 +293,7 @@
     document.getElementById("said-line").textContent = '"' + text + '"';
     document.getElementById("resp-line").textContent = "";
 
-    const key = localStorage.getItem("anthropic_key");
+    const key = localStorage.getItem("gemini_key");
     if(!key){
       setBusy(true);
       setState("thinking");
@@ -304,31 +304,39 @@
     sessionMessages.push({ role: "user", content: text });
     setBusy(true);
     setState("thinking");
-    callClaude(key);
+    callGemini(key);
   }
 
-  function callClaude(key){
+  function callGemini(key){
     const systemPrompt = buildSystemPrompt();
 
     // Mantém o histórico enxuto: no máximo as últimas 10 trocas (20 mensagens),
-    // para não estourar o contexto nem o custo a cada chamada.
+    // para não estourar o contexto nem o limite gratuito a cada chamada.
     if(sessionMessages.length > 20){
       sessionMessages = sessionMessages.slice(-20);
     }
 
-    fetch("https://api.anthropic.com/v1/messages", {
+    // A API do Gemini exige papéis alternados (user/model) e que a conversa
+    // comece com "user": mescla mensagens seguidas do mesmo papel para
+    // não tomar erro 400 quando uma chamada anterior falhou.
+    const contents = [];
+    sessionMessages.forEach(function(m){
+      const role = m.role === "assistant" ? "model" : "user";
+      const last = contents[contents.length - 1];
+      if(last && last.role === role){
+        last.parts[0].text += "\n" + m.content;
+      } else {
+        contents.push({ role: role, parts: [{ text: m.content }] });
+      }
+    });
+
+    fetch("https://generativelanguage.googleapis.com/v1beta/models/" + CONFIG.model + ":generateContent?key=" + encodeURIComponent(key), {
       method: "POST",
-      headers: {
-        "x-api-key": key,
-        "anthropic-version": "2023-06-01",
-        "anthropic-dangerous-direct-browser-access": "true",
-        "content-type": "application/json"
-      },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: CONFIG.model,
-        max_tokens: 400,
-        system: systemPrompt,
-        messages: sessionMessages
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: contents,
+        generationConfig: { temperature: 0.7, maxOutputTokens: 400 }
       })
     })
     .then(function(r){
@@ -345,12 +353,15 @@
       return r.json();
     })
     .then(function(data){
-      // A resposta pode trazer blocos de thinking antes do texto;
-      // procura o primeiro bloco de texto de verdade.
+      // A resposta traz a fala em candidates[0].content.parts[].text.
       let text = "";
-      if(data && Array.isArray(data.content)){
-        const block = data.content.find(function(b){ return b && b.type === "text" && b.text; });
-        text = block ? block.text : "";
+      if(data && Array.isArray(data.candidates) && data.candidates.length){
+        const cand = data.candidates[0];
+        const parts = cand && cand.content && cand.content.parts;
+        if(Array.isArray(parts)){
+          const block = parts.find(function(p){ return p && p.text; });
+          text = block ? block.text : "";
+        }
       }
       if(!text){ text = "Não obtive uma resposta agora, " + CONFIG.address + ". Pode repetir, por favor?"; }
 
@@ -365,18 +376,14 @@
     })
     .catch(function(err){
       let msg;
-      if(err && err.status === 401){
-        msg = "Sua chave de API foi recusada, " + CONFIG.address + ". Confira a chave no campo no topo da tela.";
+      if(err && (err.status === 400 || err.status === 403)){
+        msg = "Sua chave de API do Google foi recusada, " + CONFIG.address + ". Confira a chave no campo no topo da tela.";
       } else if(err && err.status === 404){
         msg = "O modelo " + CONFIG.model + " não foi encontrado. Ele pode ter sido aposentado — atualize o modelo nas configurações.";
       } else if(err && err.status === 429){
-        msg = "Atingimos o limite de uso da API agora, " + CONFIG.address + ". Aguarde um pouco e tente de novo.";
-      } else if(err && err.status === 529){
-        msg = "A API está sobrecarregada agora, " + CONFIG.address + ". Tente novamente em instantes.";
-      } else if(err && err.status === 400){
-        msg = "A requisição foi rejeitada pela API" + (err.detail ? ": " + err.detail : "") + ".";
+        msg = "Atingimos o limite gratuito da API agora, " + CONFIG.address + ". Aguarde um pouco e tente de novo.";
       } else if(err && err.status){
-        msg = "Houve um erro na resposta da API, código " + err.status + ". Verifique sua chave, " + CONFIG.address + ".";
+        msg = "Houve um erro na resposta da API, código " + err.status + (err.detail ? ": " + err.detail : "") + ". Verifique sua chave, " + CONFIG.address + ".";
       } else {
         msg = "Não consegui me conectar à rede agora, " + CONFIG.address + ".";
       }
