@@ -73,23 +73,32 @@
     cloudSaveNotes();
   }
 
+  function setCloudStatus(s){
+    const el = document.getElementById("cloud-status");
+    if(!el) return;
+    if(s === "ok"){ el.textContent = "☁️ nuvem OK"; el.style.color = "#10b981"; }
+    else if(s === "off"){ el.textContent = "☁️ nuvem off"; el.style.color = "#ff5547"; }
+    else { el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
+  }
+
   // Grava as notas na nuvem (Firestore). Se a nuvem falhar, o app
   // continua funcionando só com o cache local — nada se perde.
   function cloudSaveNotes(){
-    if(!db) return;
+    if(!db){ setCloudStatus("off"); return; }
     try{
-      notesState.forEach(function(n){
-        db.collection("jarvis_notes").doc(n.id).set({
+      const writes = notesState.map(function(n){
+        return db.collection("jarvis_notes").doc(n.id).set({
           area: n.area, title: n.title, body: n.body,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: true });
       });
+      Promise.all(writes).then(function(){ setCloudStatus("ok"); }).catch(function(){ setCloudStatus("off"); });
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
         snap.forEach(function(doc){ if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
-    }catch(e){}
+    }catch(e){ setCloudStatus("off"); }
   }
 
   // Na abertura, busca as notas da nuvem e MESCLA com as locais (nunca
@@ -97,8 +106,9 @@
   // existem no celular sobem para a nuvem. Em caso de conflito no mesmo
   // id, vale a versão local.
   function cloudLoadNotes(){
-    if(!db) return;
+    if(!db){ setCloudStatus("off"); return; }
     db.collection("jarvis_notes").get().then(function(snap){
+      setCloudStatus("ok");
       const byId = {};
       notesState.forEach(function(n){ byId[n.id] = n; });
       let changed = false;
@@ -118,7 +128,7 @@
         renderGraph();
       }
       cloudSaveNotes(); // sobe para a nuvem as notas que só existem localmente
-    }).catch(function(){});
+    }).catch(function(){ setCloudStatus("off"); });
   }
 
   function esc(s){
