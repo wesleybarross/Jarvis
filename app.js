@@ -9,7 +9,7 @@
     persona: "formal britânico (mordomo)",
     wakeWord: "ei jarvis",
     voiceGender: "masculina",
-    model: "gemini-3.8-flash"
+    model: "gemini-3.5-flash-lite"
   };
 
   const AREA = {
@@ -390,6 +390,8 @@
         msg = "Sua chave de API do Google foi recusada, " + CONFIG.address + ". Confira a chave no campo no topo da tela.";
       } else if(err && err.status === 404){
         msg = "O modelo " + CONFIG.model + " não foi encontrado. Ele pode ter sido aposentado — atualize o modelo nas configurações.";
+      } else if(err && err.status === 503){
+        msg = "O modelo está sobrecarregado no momento, " + CONFIG.address + ". Tente de novo em instantes.";
       } else if(err && err.status === 429){
         msg = "Atingimos o limite gratuito da API agora, " + CONFIG.address + ". Aguarde um pouco e tente de novo.";
       } else if(err && err.status){
