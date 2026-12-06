@@ -102,17 +102,17 @@
     background:linear-gradient(90deg,var(--accent),var(--accent2));
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }
-  .key-row{display:flex; gap:8px; align-items:center;}
+  .key-row{display:flex; gap:8px; align-items:center; flex:1 1 auto; min-width:0; flex-wrap:wrap;}
   .key-row input{
     background:var(--panel); border:1px solid var(--panel-border); color:var(--text);
     padding:8px 10px; border-radius:6px; font-family:var(--mono); font-size:.72rem;
-    width:220px; outline:none;
+    flex:1 1 200px; min-width:0; outline:none;
   }
   .key-row input:focus{border-color:var(--accent);}
   .key-row button{
     background:transparent; border:1px solid var(--panel-border); color:var(--dim);
     padding:8px 12px; border-radius:6px; font-family:var(--mono); font-size:.68rem;
-    cursor:pointer; letter-spacing:.1em;
+    cursor:pointer; letter-spacing:.1em; flex-shrink:0; white-space:nowrap;
   }
   .key-row button:hover{color:var(--accent); border-color:var(--accent);}
   .key-status{font-family:var(--mono); font-size:.65rem; letter-spacing:.1em;}
@@ -237,6 +237,10 @@
   @keyframes fadeIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);}}
 
   @media (max-width:640px){
-    .key-row input{width:150px;}
+    .topbar{flex-direction:column; align-items:stretch;}
+    .brand{margin-bottom:2px;}
+    .key-row{width:100%;}
+    .key-row input{flex:1 1 100%;}
+    .key-row button{flex:1 1 auto; padding:10px 12px;}
     .orb{width:140px; height:140px;}
   }
