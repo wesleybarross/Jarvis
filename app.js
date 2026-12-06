@@ -12,6 +12,24 @@
     model: "gemini-3.5-flash"
   };
 
+  /* ===================== FIREBASE (Second Brain na nuvem — plano gratuito) ===================== */
+  const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyAHjLrtOhOlpAGuLusMJEiq_dgEXLYu0hc",
+    authDomain: "jarvis-5450d.firebaseapp.com",
+    projectId: "jarvis-5450d",
+    storageBucket: "jarvis-5450d.firebasestorage.app",
+    messagingSenderId: "862614255378",
+    appId: "1:862614255378:web:aab0d87cf9e7d17fd225cb"
+  };
+
+  let db = null; // Firestore, quando o SDK carregar e a nuvem responder
+  try{
+    if(window.firebase && FIREBASE_CONFIG.apiKey){
+      firebase.initializeApp(FIREBASE_CONFIG);
+      db = firebase.firestore();
+    }
+  }catch(e){ db = null; }
+
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
     trabalho:    { label: "Carreira",   color: "#ff5547" },
@@ -52,6 +70,50 @@
   }
   function persistNotes(){
     try{ localStorage.setItem("jarvis_notes", JSON.stringify(notesState)); }catch(e){}
+    cloudSaveNotes();
+  }
+
+  // Grava as notas na nuvem (Firestore). Se a nuvem falhar, o app
+  // continua funcionando só com o cache local — nada se perde.
+  function cloudSaveNotes(){
+    if(!db) return;
+    try{
+      notesState.forEach(function(n){
+        db.collection("jarvis_notes").doc(n.id).set({
+          area: n.area, title: n.title, body: n.body,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+      });
+      db.collection("jarvis_notes").get().then(function(snap){
+        const ids = {};
+        notesState.forEach(function(n){ ids[n.id] = true; });
+        snap.forEach(function(doc){ if(!ids[doc.id]) doc.ref.delete(); });
+      }).catch(function(){});
+    }catch(e){}
+  }
+
+  // Na abertura, busca as notas da nuvem. Se a nuvem estiver vazia e o
+  // celular já tiver notas, sobe as locais (migração da primeira vez).
+  function cloudLoadNotes(){
+    if(!db) return;
+    db.collection("jarvis_notes").get().then(function(snap){
+      if(snap.empty){
+        if(notesState.length){ cloudSaveNotes(); }
+        return;
+      }
+      const cloud = [];
+      snap.forEach(function(doc){
+        const d = doc.data() || {};
+        if(d.title && d.body){
+          cloud.push({ id: doc.id, area: d.area || "meta", title: d.title, body: d.body });
+        }
+      });
+      if(cloud.length){
+        notesState = cloud;
+        try{ localStorage.setItem("jarvis_notes", JSON.stringify(notesState)); }catch(e){}
+        renderGraph();
+      }
+    }).catch(function(){});
   }
 
   function esc(s){
@@ -119,6 +181,7 @@
     initRecognition();
     startRecognition();
     renderGraph();
+    cloudLoadNotes();
   }
 
   function updateKeyStatus(){
