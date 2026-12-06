@@ -9,7 +9,7 @@
     persona: "formal britânico (mordomo)",
     wakeWord: "ei jarvis",
     voiceGender: "masculina",
-    model: "gemini-2.5-flash"
+    model: "gemini-3.8-flash"
   };
 
   const AREA = {
