@@ -101,6 +101,7 @@
     font-family:var(--mono); letter-spacing:.2em; font-size:1rem; font-weight:700;
     background:linear-gradient(90deg,var(--accent),var(--accent2));
     -webkit-background-clip:text; background-clip:text; color:transparent;
+    padding-left:.2em; flex-shrink:0; white-space:nowrap;
   }
   .key-row{display:flex; gap:8px; align-items:center; flex:1 1 auto; min-width:0; flex-wrap:wrap;}
   .key-row input{
@@ -241,6 +242,6 @@
     .brand{margin-bottom:2px;}
     .key-row{width:100%;}
     .key-row input{flex:1 1 100%;}
-    .key-row button{flex:1 1 auto; padding:10px 12px;}
+    .key-row button{flex:1 1 auto; padding:12px; background:linear-gradient(90deg,var(--accent),var(--accent2)); color:var(--bg); border:none; font-weight:700; font-size:.8rem;}
     .orb{width:140px; height:140px;}
   }
