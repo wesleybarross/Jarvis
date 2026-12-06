@@ -330,6 +330,11 @@
       }
     });
 
+    // Se a API demorar mais de 30 segundos, cancela em vez de travar
+    // a tela em "PROCESSANDO..." para sempre.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function(){ controller.abort(); }, 30000);
+
     fetch("https://generativelanguage.googleapis.com/v1beta/models/" + CONFIG.model + ":generateContent?key=" + encodeURIComponent(key), {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -337,7 +342,8 @@
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: contents,
         generationConfig: { temperature: 0.7, maxOutputTokens: 400 }
-      })
+      }),
+      signal: controller.signal
     })
     .then(function(r){
       if(!r.ok){
@@ -353,6 +359,7 @@
       return r.json();
     })
     .then(function(data){
+      clearTimeout(timeoutId);
       // A resposta traz a fala em candidates[0].content.parts[].text.
       let text = "";
       if(data && Array.isArray(data.candidates) && data.candidates.length){
@@ -375,8 +382,11 @@
       speak(text);
     })
     .catch(function(err){
+      clearTimeout(timeoutId);
       let msg;
-      if(err && (err.status === 400 || err.status === 403)){
+      if(err && err.name === "AbortError"){
+        msg = "A resposta demorou demais, " + CONFIG.address + ". Verifique sua conexão e tente de novo.";
+      } else if(err && (err.status === 400 || err.status === 403)){
         msg = "Sua chave de API do Google foi recusada, " + CONFIG.address + ". Confira a chave no campo no topo da tela.";
       } else if(err && err.status === 404){
         msg = "O modelo " + CONFIG.model + " não foi encontrado. Ele pode ter sido aposentado — atualize o modelo nas configurações.";
