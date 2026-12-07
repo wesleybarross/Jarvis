@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "15.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "16.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -200,6 +200,17 @@
     document.getElementById("note-save-btn").addEventListener("click", saveModalNote);
     document.getElementById("note-delete-btn").addEventListener("click", deleteModalNote);
 
+    document.getElementById("admin-btn").addEventListener("click", function(){
+      if(isAdmin){ isAdmin = false; applyAdminMode(); }
+      else { openAdminModal(); }
+    });
+    document.getElementById("admin-ok-btn").addEventListener("click", confirmAdminPin);
+    document.getElementById("admin-cancel-btn").addEventListener("click", closeAdminModal);
+    document.getElementById("admin-pin-input").addEventListener("keydown", function(e){
+      if(e.key === "Enter"){ confirmAdminPin(); }
+    });
+    applyAdminMode();
+
     initVoices();
     initRecognition();
     startRecognition();
@@ -353,6 +364,62 @@
     u.onerror = function(){ setBusy(false); };
     setState("speaking");
     speechSynthesis.speak(u);
+  }
+
+  /* ===================== ADMIN (perfil administrador + PIN) ===================== */
+  // O modo admin destrava as configurações (chave da API, editar/apagar notas).
+  // Fora dele, o Jarvis funciona normal, mas a chave da API e as configurações
+  // ficam escondidas. O PIN fica salvo no navegador (trava simples, não é
+  // segurança de banco). O modo admin vale só até fechar a aba.
+  let isAdmin = false;
+  const ADMIN_PIN_KEY = "jarvis_admin_pin";
+
+  function applyAdminMode(){
+    const keyRow = document.getElementById("key-row");
+    if(keyRow) keyRow.style.display = isAdmin ? "" : "none";
+    const addBtn = document.getElementById("add-note-btn");
+    if(addBtn) addBtn.style.display = isAdmin ? "" : "none";
+    const reloadBtn = document.getElementById("reload-graph-btn");
+    if(reloadBtn) reloadBtn.style.display = isAdmin ? "" : "none";
+    const adminBtn = document.getElementById("admin-btn");
+    if(adminBtn) adminBtn.textContent = isAdmin ? "🔓" : "🔒";
+  }
+
+  function openAdminModal(){
+    const hasPin = !!localStorage.getItem(ADMIN_PIN_KEY);
+    document.getElementById("admin-modal-title").textContent = hasPin ? "Área do administrador" : "Criar PIN do administrador";
+    document.getElementById("admin-modal-label").textContent = hasPin ? "Digite o PIN de 4 dígitos" : "Crie um PIN de 4 dígitos (só você vai saber)";
+    document.getElementById("admin-msg").textContent = "";
+    const input = document.getElementById("admin-pin-input");
+    input.value = "";
+    document.getElementById("admin-modal").style.display = "flex";
+    setTimeout(function(){ input.focus(); }, 50);
+  }
+  function closeAdminModal(){
+    document.getElementById("admin-modal").style.display = "none";
+  }
+  function confirmAdminPin(){
+    const input = document.getElementById("admin-pin-input");
+    const pin = input.value.trim();
+    const msg = document.getElementById("admin-msg");
+    if(!/^\d{4}$/.test(pin)){ msg.textContent = "O PIN precisa ter 4 dígitos."; return; }
+    const saved = localStorage.getItem(ADMIN_PIN_KEY);
+    if(!saved){
+      localStorage.setItem(ADMIN_PIN_KEY, pin);
+      isAdmin = true;
+      applyAdminMode();
+      closeAdminModal();
+      return;
+    }
+    if(pin === saved){
+      isAdmin = true;
+      applyAdminMode();
+      closeAdminModal();
+    } else {
+      msg.textContent = "PIN incorreto, tente de novo.";
+      input.value = "";
+      input.focus();
+    }
   }
 
   /* ===================== CONTEXTO AO VIVO (clima + data/hora) ===================== */
@@ -689,6 +756,7 @@
 
     container.querySelectorAll(".jv-node").forEach(function(g){
       g.addEventListener("click", function(){
+        if(!isAdmin) return; // fora do modo admin, as notas só podem ser vistas
         const id = g.getAttribute("data-id");
         openModal(id);
       });
@@ -755,6 +823,7 @@
   /* ===================== MODAL DE EDIÇÃO ===================== */
   let modalNoteId = null;
   function openModal(id){
+    if(!isAdmin) return; // edição de notas só no modo admin
     modalNoteId = id;
     const titleEl = document.getElementById("modal-title");
     const delBtn = document.getElementById("note-delete-btn");
@@ -780,6 +849,7 @@
     modalNoteId = null;
   }
   function saveModalNote(){
+    if(!isAdmin) return;
     const title = document.getElementById("note-title-input").value.trim();
     const area = document.getElementById("note-area-input").value;
     const body = document.getElementById("note-body-input").value.trim();
@@ -795,6 +865,7 @@
     renderGraph();
   }
   function deleteModalNote(){
+    if(!isAdmin) return;
     if(!modalNoteId) return;
     notesState = notesState.filter(function(n){ return n.id !== modalNoteId; });
     persistNotes();
