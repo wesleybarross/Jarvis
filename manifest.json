@@ -1,0 +1,1 @@
+{"background_color": "#05070d", "description": "Assistente pessoal por voz", "display": "standalone", "icons": [{"sizes": "192x192", "src": "icon-192.png", "type": "image/png"}, {"sizes": "512x512", "src": "icon-512.png", "type": "image/png"}], "name": "Jarvis \u2014 Assistente Pessoal", "short_name": "Jarvis", "start_url": "jarvis.html", "theme_color": "#05070d"}
