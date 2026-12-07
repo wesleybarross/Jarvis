@@ -12,6 +12,14 @@
     model: "gemini-3.5-flash"
   };
 
+  const APP_VERSION = "14.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+
+  // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
+  try{
+    const bv = document.querySelector(".boot-version");
+    if(bv) bv.textContent = "v" + APP_VERSION + " · REBUILD";
+  }catch(e){}
+
   /* ===================== FIREBASE (Second Brain na nuvem — plano gratuito) ===================== */
   const FIREBASE_CONFIG = {
     apiKey: "AIzaSyAHjLrtOhOlpAGuLusMJEiq_dgEXLYu0hc",
