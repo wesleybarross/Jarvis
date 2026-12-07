@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "23.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "24.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -203,6 +203,7 @@
     document.getElementById("activation-screen").style.display = "none";
     document.getElementById("app").style.display = "block";
     initApp();
+    getAudioContext(); // libera o áudio do navegador já no toque de ativação
     setBusy(true);
     speak('Sistemas online. Estou ouvindo, ' + CONFIG.address + '.');
   });
@@ -281,6 +282,10 @@
     });
     document.getElementById("settings-google-voice-select").addEventListener("change", function(){
       try{ localStorage.setItem(GOOGLE_VOICE_KEY, this.value); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("settings-gemini-voice-select").addEventListener("change", function(){
+      try{ localStorage.setItem(GEMINI_VOICE_KEY, this.value); }catch(e){}
       cloudSaveSettings();
     });
     document.getElementById("settings-save-tts-key-btn").addEventListener("click", function(){
@@ -481,7 +486,7 @@
     if(cloudAudio){ try{ cloudAudio.pause(); }catch(e){} cloudAudio = null; }
   }
   function getTtsEngine(){
-    try{ return localStorage.getItem(TTS_ENGINE_KEY) || "system"; }catch(e){ return "system"; }
+    try{ return localStorage.getItem(TTS_ENGINE_KEY) || "gemini"; }catch(e){ return "gemini"; }
   }
   function getGoogleVoice(){
     try{ return localStorage.getItem(GOOGLE_VOICE_KEY) || "pt-BR-Neural2-A"; }catch(e){ return "pt-BR-Neural2-A"; }
@@ -527,6 +532,7 @@
   function speak(text){
     document.getElementById("resp-line").textContent = text;
     stopCloudAudio();
+    if(getTtsEngine() === "gemini"){ geminiSpeak(text); return; }
     if(getTtsEngine() === "google"){ cloudSpeak(text); return; }
     systemSpeak(text);
   }
@@ -657,12 +663,63 @@
     "pt-BR-Chirp3-HD-Kore", "pt-BR-Chirp3-HD-Puck",
     "pt-BR-Chirp3-HD-Zephyr", "pt-BR-Chirp3-HD-Orus"
   ];
+  // Voz do Gemini na nuvem: usa a MESMA chave do Gemini (sem outra chave,
+  // sem cartão — o modelo gemini-2.5-flash-preview-tts está no plano
+  // gratuito, ~1500 pedidos/dia). As vozes ficam na nuvem e funcionam
+  // iguais em qualquer aparelho. Se a nuvem falhar, a voz do celular assume.
+  const GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
+  const GEMINI_VOICE_KEY = "jarvis_gemini_voice";
+  const GEMINI_VOICES = [
+    { id: "Zephyr", label: "Zephyr · Feminina · Brilhante" },
+    { id: "Kore", label: "Kore · Feminina · Firme" },
+    { id: "Leda", label: "Leda · Feminina · Jovem" },
+    { id: "Aoede", label: "Aoede · Feminina · Leve" },
+    { id: "Callirrhoe", label: "Callirrhoe · Feminina · Tranquila" },
+    { id: "Autonoe", label: "Autonoe · Feminina · Brilhante" },
+    { id: "Despina", label: "Despina · Feminina · Suave" },
+    { id: "Erinome", label: "Erinome · Feminina · Clara" },
+    { id: "Laomedeia", label: "Laomedeia · Feminina · Animada" },
+    { id: "Achernar", label: "Achernar · Feminina · Suave" },
+    { id: "Gacrux", label: "Gacrux · Feminina · Madura" },
+    { id: "Pulcherrima", label: "Pulcherrima · Feminina · Direta" },
+    { id: "Vindemiatrix", label: "Vindemiatrix · Feminina · Gentil" },
+    { id: "Sulafat", label: "Sulafat · Feminina · Calorosa" },
+    { id: "Puck", label: "Puck · Masculina · Animado" },
+    { id: "Charon", label: "Charon · Masculina · Informativo" },
+    { id: "Fenrir", label: "Fenrir · Masculina · Empolgado" },
+    { id: "Orus", label: "Orus · Masculina · Firme" },
+    { id: "Enceladus", label: "Enceladus · Masculina · Respirado" },
+    { id: "Iapetus", label: "Iapetus · Masculina · Claro" },
+    { id: "Umbriel", label: "Umbriel · Masculina · Tranquilo" },
+    { id: "Algieba", label: "Algieba · Masculina · Suave" },
+    { id: "Algenib", label: "Algenib · Masculina · Rouca" },
+    { id: "Rasalgethi", label: "Rasalgethi · Masculina · Informativo" },
+    { id: "Alnilam", label: "Alnilam · Masculina · Firme" },
+    { id: "Schedar", label: "Schedar · Masculina · Regular" },
+    { id: "Achird", label: "Achird · Masculina · Amigável" },
+    { id: "Zubenelgenubi", label: "Zubenelgenubi · Masculina · Casual" },
+    { id: "Sadachbia", label: "Sadachbia · Masculina · Animada" },
+    { id: "Sadaltager", label: "Sadaltager · Masculina · Sábia" }
+  ];
+  function getGeminiVoice(){
+    try{ return localStorage.getItem(GEMINI_VOICE_KEY) || "Kore"; }catch(e){ return "Kore"; }
+  }
   function updateTtsEngineUI(){
     const engine = getTtsEngine();
     const sysBlock = document.getElementById("tts-system-block");
+    const gemBlock = document.getElementById("tts-gemini-block");
     const gBlock = document.getElementById("tts-google-block");
-    if(sysBlock) sysBlock.style.display = engine === "google" ? "none" : "";
+    if(sysBlock) sysBlock.style.display = engine === "system" ? "" : "none";
+    if(gemBlock) gemBlock.style.display = engine === "gemini" ? "" : "none";
     if(gBlock) gBlock.style.display = engine === "google" ? "" : "none";
+    // O Gemini não aceita ajuste de velocidade — o controle fica apagado.
+    const rateRow = document.getElementById("rate-row");
+    if(rateRow){
+      const disabled = engine === "gemini";
+      rateRow.style.opacity = disabled ? "0.4" : "";
+      const rateInput = document.getElementById("settings-rate-input");
+      if(rateInput) rateInput.disabled = disabled;
+    }
   }
   function updateTtsKeyStatus(){
     const el = document.getElementById("tts-key-status");
@@ -674,7 +731,7 @@
   }
 
   // As configurações vivem no celular (rápido, funciona offline) e na nuvem
-  // (Firestore, no documento reservado __settings__ da coleção das notas) —
+  // (Firestore, no documento reservado "settings" da coleção das notas) —
   // assim sobrevivem a trocar de aparelho ou limpar os dados do navegador.
   // A nuvem vale como verdade quando há diferença; sem nuvem, o app usa
   // só o que está no celular.
@@ -686,7 +743,7 @@
       name: CONFIG.name, wakeWord: CONFIG.wakeWord, address: CONFIG.address,
       themeName: t.name, accent: t.accent, accent2: t.accent2,
       voiceUri: voiceUri, rate: getSavedRate(),
-      ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice()
+      ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice()
       // a chave do Google TTS NÃO vai para a nuvem (fica só no celular)
     };
     try{ if(window.firebase) s.updatedAt = firebase.firestore.FieldValue.serverTimestamp(); }catch(e){}
@@ -724,6 +781,9 @@
     }
     if(s.googleVoice && typeof s.googleVoice === "string" && GOOGLE_VOICES.indexOf(s.googleVoice) !== -1){
       try{ localStorage.setItem(GOOGLE_VOICE_KEY, s.googleVoice); }catch(e){}
+    }
+    if(s.geminiVoice && typeof s.geminiVoice === "string" && GEMINI_VOICES.some(function(v){ return v.id === s.geminiVoice; })){
+      try{ localStorage.setItem(GEMINI_VOICE_KEY, s.geminiVoice); }catch(e){}
     }
     syncSettingsModal();
     if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
@@ -816,6 +876,7 @@
     updateTtsEngineUI();
     updateTtsKeyStatus();
     refreshVoiceList();
+    refreshGeminiVoiceList();
   }
   function openSettingsModal(){
     if(!isAdmin) return;
@@ -890,8 +951,107 @@
       sel.value = current;
     }
   }
+  let audioCtx = null;
+  function getAudioContext(){
+    if(!audioCtx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return null;
+      audioCtx = new AC();
+    }
+    if(audioCtx.state === "suspended"){ audioCtx.resume().catch(function(){}); }
+    return audioCtx;
+  }
+  function playGeminiAudio(b64){
+    // O Gemini devolve PCM 16-bit mono 24kHz (às vezes com cabeçalho WAV).
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++){ bytes[i] = bin.charCodeAt(i); }
+    let offset = 0;
+    if(bytes.length > 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70){ // "RIFF"
+      for(let i=0;i<bytes.length-8;i++){
+        if(bytes[i] === 100 && bytes[i+1] === 97 && bytes[i+2] === 116 && bytes[i+3] === 97){ offset = i + 8; break; } // "data"
+      }
+    }
+    const ctx = getAudioContext();
+    if(!ctx) throw new Error("no_audio_ctx");
+    const count = Math.floor((bytes.length - offset) / 2);
+    if(count <= 0) throw new Error("empty_audio");
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset + offset, count);
+    const buf = ctx.createBuffer(1, pcm.length, 24000);
+    const ch = buf.getChannelData(0);
+    for(let i=0;i<pcm.length;i++){ ch[i] = pcm[i] / 32768; }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    let finished = false;
+    src.onended = function(){ if(finished) return; finished = true; setBusy(false); };
+    src.start();
+    // Segurança: se o áudio não terminar (contexto pausado), não trava o app.
+    setTimeout(function(){
+      if(!finished){ finished = true; try{ src.stop(); }catch(e){} setBusy(false); }
+    }, (buf.duration + 2) * 1000);
+  }
+  function geminiSpeak(text){
+    let key = "";
+    try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
+    if(!key){ systemSpeak(text); return; }
+    setBusy(true);
+    setState("speaking");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function(){ controller.abort(); }, 25000);
+    fetch("https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_TTS_MODEL + ":generateContent?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: text }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: getGeminiVoice() } } }
+        }
+      }),
+      signal: controller.signal
+    })
+    .then(function(r){
+      if(!r.ok){ throw new Error("gemini_tts_http_" + r.status); }
+      return r.json();
+    })
+    .then(function(data){
+      clearTimeout(timeoutId);
+      let b64 = "";
+      if(data && Array.isArray(data.candidates) && data.candidates.length){
+        const parts = data.candidates[0].content && data.candidates[0].content.parts;
+        if(Array.isArray(parts)){
+          const p = parts.find(function(x){ return x && x.inlineData && x.inlineData.data; });
+          if(p) b64 = p.inlineData.data;
+        }
+      }
+      if(!b64){ systemSpeak(text); return; }
+      try{ playGeminiAudio(b64); }
+      catch(e){ systemSpeak(text); }
+    })
+    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text); });
+  }
+  function refreshGeminiVoiceList(){
+    const sel = document.getElementById("settings-gemini-voice-select");
+    if(!sel) return;
+    sel.innerHTML = "";
+    GEMINI_VOICES.forEach(function(v){
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.label;
+      sel.appendChild(opt);
+    });
+    sel.value = getGeminiVoice();
+  }
   function previewVoice(){
     const sample = "Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.";
+    if(getTtsEngine() === "gemini"){
+      let key = "";
+      try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
+      if(key){ geminiSpeak(sample); return; }
+      speakNow("Para usar a voz do Gemini, primeiro cole a chave da API do Google no topo da tela.", selectedVoice);
+      return;
+    }
     if(getTtsEngine() === "google"){
       let key = "";
       try{ key = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){}
