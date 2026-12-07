@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "22.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "23.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -795,6 +795,8 @@
   function syncSettingsModal(){
     voiceFilter = "all"; // ao abrir, sempre mostra todas as vozes (o filtro não fica preso)
     document.querySelectorAll(".voice-filter").forEach(function(x){ x.classList.toggle("active", x.getAttribute("data-filter") === "all"); });
+    const voiceHint = document.getElementById("voice-hint");
+    if(voiceHint) voiceHint.textContent = deviceVoiceHint();
     const nameI = document.getElementById("settings-name-input");
     if(nameI) nameI.value = CONFIG.name;
     const wakeI = document.getElementById("settings-wakeword-input");
@@ -823,15 +825,30 @@
   function closeSettingsModal(){
     document.getElementById("settings-modal").style.display = "none";
   }
-  // Filtro de vozes: Todas / Masculinas / Femininas. A lista vem do celular
-  // (vozes do sistema) — mais vozes podem ser instaladas em Ajustes do
-  // iPhone → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil).
+  // Filtro de vozes: Todas / Masculinas / Femininas. A lista vem do aparelho
+  // (vozes do sistema) — mais vozes podem ser instaladas nas configurações
+  // do aparelho (o texto de ajuda mostra o caminho de cada aparelho).
   let voiceFilter = "all";
   function voiceGenderOf(v){
     const n = v.name || "";
     if(/female|mulher|luciana|joana|fernanda|maria|samantha|leticia|helena/i.test(n)) return "feminina";
     if(/male|homem|daniel|ricardo|felipe|bruno|alex|diego|rafael|pedro/i.test(n)) return "masculina";
     return "outra";
+  }
+  // A dica de como instalar mais vozes muda conforme o aparelho — o Jarvis
+  // é usado no celular, no computador, no notebook e no tablet.
+  function deviceVoiceHint(){
+    const ua = navigator.userAgent || "";
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/.test(ua);
+    const isMac = /Macintosh/.test(ua) && !isIOS;
+    const isWindows = /Windows/.test(ua);
+    let how = "Para adicionar vozes, instale novas vozes de português (Brasil) nas configurações do aparelho.";
+    if(isIOS) how = "Para adicionar vozes — ex.: a masculina “Felipe”: Ajustes → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil).";
+    else if(isAndroid) how = "Para adicionar vozes: Configurações → Sistema → Idioma e entrada → Conversão de texto em voz.";
+    else if(isMac) how = "Para adicionar vozes: Ajustes do Sistema → Acessibilidade → Conteúdo Falado → Voz do sistema.";
+    else if(isWindows) how = "Para adicionar vozes: Configurações → Acessibilidade → Fala.";
+    return "Lista as vozes instaladas neste aparelho. " + how;
   }
   function refreshVoiceList(){
     const sel = document.getElementById("settings-voice-select");
@@ -851,8 +868,8 @@
       const opt = document.createElement("option");
       opt.value = "";
       opt.textContent = voiceFilter === "masculina"
-        ? "Nenhuma voz masculina instalada — baixe em Ajustes do iPhone"
-        : "Nenhuma voz feminina instalada — baixe em Ajustes do iPhone";
+        ? "Nenhuma voz masculina instalada neste aparelho"
+        : "Nenhuma voz feminina instalada neste aparelho";
       opt.disabled = true;
       sel.appendChild(opt);
       return;
