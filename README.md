@@ -7,7 +7,7 @@ Assistente pessoal por voz, estilo Iron Man, que roda direto no navegador — no
 ## O que ela faz
 
 - **Conversa por voz** — diga "ei Jarvis" e fale; ela responde em português, com voz natural
-- **Inteligência artificial** — respostas do Google Gemini (plano gratuito)
+- **Inteligência artificial** — respostas do Google Gemini
 - **Second Brain** — memória em grafo: ela consulta suas notas antes de responder e salva fatos novos sozinha
 - **Clima e notícias ao vivo** — temperatura de São Paulo e as manchetes do dia em cada resposta
 - **Temas e vozes** — 5 temas de cor, voz do aparelho ou vozes do Gemini na nuvem (30 vozes, masculinas e femininas)
@@ -37,11 +37,7 @@ A chave da API do Gemini fica só no seu aparelho — cole uma vez por aparelho,
 - Google Gemini API (texto e voz)
 - Firebase Firestore (Second Brain e configurações na nuvem)
 - Open-Meteo (clima) e Google News (notícias)
-- GitHub Pages (hospedagem gratuita)
-
-## Tudo grátis
-
-O projeto usa só planos gratuitos: Gemini, Firebase Spark e GitHub Pages.
+- GitHub Pages (hospedagem)
 
 ## Autor
 
