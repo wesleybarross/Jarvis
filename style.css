@@ -210,7 +210,7 @@
   .legend-flag{margin-left:auto; color:var(--good); font-size:.72rem; font-family:var(--mono);}
 
   /* ============ MODAL ============ */
-  #note-modal, #admin-modal{
+  #note-modal, #admin-modal, #settings-modal{
     position:fixed; inset:0; background:rgba(2,5,10,.72); backdrop-filter:blur(3px);
     display:none; align-items:center; justify-content:center; z-index:200; padding:16px;
   }
