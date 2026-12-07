@@ -238,6 +238,8 @@
   .fade-in{animation:fadeIn .5s ease;}
   @keyframes fadeIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);}}
 
+  #site-footer{text-align:center; font-size:.68rem; color:var(--dim); padding:18px 12px 22px; letter-spacing:.04em;}
+
   @media (max-width:640px){
     .topbar{flex-direction:column; align-items:stretch;}
     .brand{margin-bottom:2px;}
