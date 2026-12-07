@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "21.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "22.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -69,6 +69,13 @@
       db = firebase.firestore();
     }
   }catch(e){ db = null; }
+
+  // As regras do Firestore liberam só a coleção jarvis_notes, por isso as
+  // configurações ficam guardadas lá dentro, num documento reservado
+  // (__settings__). O carregador de notas ignora documentos sem título e
+  // texto, e a limpeza de notas nunca apaga esse documento.
+
+  const SETTINGS_DOC_ID = "__settings__";
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
@@ -136,7 +143,7 @@
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
-        snap.forEach(function(doc){ if(!ids[doc.id]) doc.ref.delete(); });
+        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
     }catch(e){ setCloudStatus("off"); }
   }
@@ -667,9 +674,10 @@
   }
 
   // As configurações vivem no celular (rápido, funciona offline) e na nuvem
-  // (Firestore, mesmo banco das notas) — assim sobrevivem a trocar de
-  // aparelho ou limpar os dados do navegador. A nuvem vale como verdade
-  // quando há diferença; sem nuvem, o app usa só o que está no celular.
+  // (Firestore, no documento reservado __settings__ da coleção das notas) —
+  // assim sobrevivem a trocar de aparelho ou limpar os dados do navegador.
+  // A nuvem vale como verdade quando há diferença; sem nuvem, o app usa
+  // só o que está no celular.
   function collectSettings(){
     const t = getSavedTheme();
     let voiceUri = null;
@@ -727,7 +735,7 @@
     if(settingsSaveTimer) clearTimeout(settingsSaveTimer);
     settingsSaveTimer = setTimeout(function(){
       try{
-        db.collection("jarvis_settings").doc("main").set(collectSettings(), { merge: true })
+        db.collection("jarvis_notes").doc(SETTINGS_DOC_ID).set(collectSettings(), { merge: true })
           .then(function(){ setSettingsCloudStatus("ok"); })
           .catch(function(){ setSettingsCloudStatus("off"); });
       }catch(e){ setSettingsCloudStatus("off"); }
@@ -736,7 +744,7 @@
   function cloudLoadSettings(){
     if(!db){ setSettingsCloudStatus("off"); return; }
     setSettingsCloudStatus("saving");
-    db.collection("jarvis_settings").doc("main").get().then(function(doc){
+    db.collection("jarvis_notes").doc(SETTINGS_DOC_ID).get().then(function(doc){
       if(doc.exists){
         applySettings(doc.data() || {});
         setSettingsCloudStatus("ok");
@@ -832,15 +840,11 @@
     let pt = voices.filter(function(v){ return /pt[-_]BR|pt[-_]PT/i.test(v.lang); });
     if(!pt.length) pt = voices.filter(function(v){ return /^pt/i.test(v.lang); });
     if(!pt.length) pt = voices;
+    // O filtro mostra SÓ as vozes daquele gênero — a voz atual não entra
+    // na lista se não combinar com o filtro.
     let list = pt;
     if(voiceFilter !== "all"){
       list = pt.filter(function(v){ return voiceGenderOf(v) === voiceFilter; });
-    }
-    // A voz atual sempre aparece na lista, mesmo fora do filtro ativo.
-    const current = selectedVoice ? selectedVoice.voiceURI : null;
-    if(current && !list.some(function(v){ return v.voiceURI === current; })){
-      const cur = pt.find(function(v){ return v.voiceURI === current; });
-      if(cur) list = [cur].concat(list);
     }
     sel.innerHTML = "";
     if(!list.length){
@@ -859,14 +863,15 @@
       opt.textContent = v.name + " (" + v.lang + ")";
       sel.appendChild(opt);
     });
+    // Seleciona a voz salva/ativa somente se ela estiver na lista filtrada.
     let savedUri = null;
     try{ savedUri = localStorage.getItem(VOICE_KEY); }catch(e){}
+    const current = selectedVoice ? selectedVoice.voiceURI : null;
     if(savedUri && list.some(function(v){ return v.voiceURI === savedUri; })){
       sel.value = savedUri;
-    } else if(current){
+    } else if(current && list.some(function(v){ return v.voiceURI === current; })){
       sel.value = current;
     }
-    if(!sel.value && list.length){ sel.value = list[0].voiceURI; }
   }
   function previewVoice(){
     const sample = "Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.";
