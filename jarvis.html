@@ -13,7 +13,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v20.0 · REBUILD</div>
+    <div class="boot-version">v21.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -135,21 +135,21 @@
       </div>
       <label>Motor de voz</label>
       <select id="settings-tts-engine-select">
-        <option value="system">Voz do celular — grátis, vozes do sistema</option>
-        <option value="google">Voz do Google — nuvem, mais natural</option>
+        <option value="system">Voz do sistema</option>
+        <option value="google">Voz do Google (nuvem)</option>
       </select>
       <div id="tts-system-block">
-        <label>Voz do celular</label>
+        <label>Voz</label>
         <div style="display:flex;gap:8px;margin:6px 0">
           <button class="btn voice-filter active" data-filter="all">Todas</button>
           <button class="btn voice-filter" data-filter="masculina">Masculinas</button>
           <button class="btn voice-filter" data-filter="feminina">Femininas</button>
         </div>
         <select id="settings-voice-select"></select>
-        <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Só aparece aqui a voz que já está baixada no iPhone. Para vozes masculinas, baixe o “Felipe” em Ajustes → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil) — é grátis e aparece na lista na hora.</div>
+        <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Lista as vozes instaladas no iPhone. Para adicionar vozes — ex.: a masculina “Felipe”: Ajustes → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil).</div>
       </div>
       <div id="tts-google-block" style="display:none">
-        <label>Voz do Google (nuvem)</label>
+        <label>Voz do Google</label>
         <select id="settings-google-voice-select">
           <option value="pt-BR-Neural2-A">Neural2-A · Feminina</option>
           <option value="pt-BR-Neural2-B">Neural2-B · Masculina</option>
@@ -168,18 +168,18 @@
           <option value="pt-BR-Chirp3-HD-Zephyr">Chirp 3 HD Zephyr · Feminina</option>
           <option value="pt-BR-Chirp3-HD-Orus">Chirp 3 HD Orus · Masculina</option>
         </select>
-        <label>Chave da API do Google Cloud (Text-to-Speech)</label>
+        <label>Chave da API do Google Cloud</label>
         <input id="google-tts-key-input" type="password" placeholder="Cole a chave da API do Google Cloud" autocomplete="off">
         <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
           <button id="settings-save-tts-key-btn" class="btn">Salvar chave</button>
           <span id="tts-key-status" class="key-status no">SEM CHAVE</span>
         </div>
-        <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Precisa de faturamento ativo no projeto do Google Cloud. Cota grátis todo mês: 4.000.000 de caracteres (Wavenet/Standard) e 1.000.000 (Neural2/Chirp 3 HD) — o uso normal do Jarvis fica dentro da cota.</div>
+        <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Requer faturamento ativo no projeto do Google Cloud. Cota mensal incluída: 4.000.000 caracteres (Wavenet/Standard) e 1.000.000 (Neural2/Chirp 3 HD).</div>
       </div>
       <div style="display:flex;gap:8px;margin-top:10px">
         <button id="settings-test-voice-btn" class="btn">Ouvir exemplo</button>
       </div>
-      <label>Velocidade da fala — <span id="settings-rate-val">0.95x</span> <span style="font-size:.65rem;color:var(--dim)">(não vale para Chirp 3 HD)</span></label>
+      <label>Velocidade da fala — <span id="settings-rate-val">0.95x</span></label>
       <input id="settings-rate-input" type="range" min="0.7" max="1.3" step="0.05" value="0.95" style="width:100%">
       <label>Como o Jarvis te chama</label>
       <input id="settings-address-input" type="text" maxlength="20" placeholder="senhor">
@@ -210,6 +210,6 @@
     </div>
   </div>
 
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
