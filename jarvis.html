@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
 <title>Jarvis</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 
@@ -13,7 +13,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v15.0 · REBUILD</div>
+    <div class="boot-version">v16.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -27,7 +27,8 @@
   <div id="app">
     <div class="topbar">
       <div class="brand">JARVIS</div>
-      <div class="key-row">
+      <button id="admin-btn" class="icon-btn" title="Área do administrador">🔒</button>
+      <div class="key-row" id="key-row">
         <input id="api-key-input" type="password" placeholder="Cole sua chave da API do Google (Gemini)">
         <button id="save-key-btn">SALVAR</button>
         <span id="key-status" class="key-status no">SEM CHAVE</span>
@@ -109,6 +110,23 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="app.js?v=15"></script>
+  <!-- ===== MODAL ADMIN (PIN) ===== -->
+  <div id="admin-modal">
+    <div class="modal-box">
+      <h3 id="admin-modal-title">Área do administrador</h3>
+      <label id="admin-modal-label">Digite o PIN de 4 dígitos</label>
+      <input id="admin-pin-input" type="password" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="off">
+      <div id="admin-msg" style="color:#ff5f6d;font-size:.72rem;margin-top:8px;min-height:1em"></div>
+      <div class="modal-actions">
+        <div></div>
+        <div>
+          <button id="admin-cancel-btn" class="btn">Cancelar</button>
+          <button id="admin-ok-btn" class="btn primary">Entrar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="app.js?v=16"></script>
 </body>
 </html>
