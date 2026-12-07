@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "17.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "18.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -25,6 +25,32 @@
     const savedAddr = localStorage.getItem("jarvis_address");
     if(savedAddr) CONFIG.address = savedAddr;
   }catch(e){}
+
+  // Nome do assistente e palavra para acordar — personalizáveis nas configurações (admin).
+  try{
+    const savedName = localStorage.getItem("jarvis_name");
+    if(savedName) CONFIG.name = savedName;
+    const savedWake = localStorage.getItem("jarvis_wakeword");
+    if(savedWake) CONFIG.wakeWord = savedWake;
+  }catch(e){}
+
+  // Aplica o nome nas telas (marca, boot, ativação e dica da palavra de ativação).
+  function applyIdentity(){
+    const upper = CONFIG.name.toUpperCase();
+    const brand = document.querySelector(".brand");
+    if(brand) brand.textContent = upper;
+    const bootName = document.querySelector(".boot-name");
+    if(bootName) bootName.textContent = upper;
+    const actName = document.querySelector(".act-name");
+    if(actName) actName.textContent = upper;
+    const hint = document.querySelector(".act-hint");
+    if(hint){
+      const w = CONFIG.wakeWord.replace(/\b\w/g, function(c){ return c.toUpperCase(); });
+      hint.textContent = "Diga '" + w + "' para começar";
+    }
+    document.title = CONFIG.name + " — Assistente Pessoal";
+  }
+  applyIdentity();
 
   /* ===================== FIREBASE (Second Brain na nuvem — plano gratuito) ===================== */
   const FIREBASE_CONFIG = {
@@ -218,35 +244,64 @@
     document.getElementById("settings-btn").addEventListener("click", openSettingsModal);
     document.getElementById("settings-close-btn").addEventListener("click", closeSettingsModal);
     document.getElementById("settings-test-voice-btn").addEventListener("click", previewVoice);
+    document.getElementById("settings-name-input").addEventListener("change", function(){
+      const v = this.value.trim();
+      if(!v) return;
+      CONFIG.name = v;
+      try{ localStorage.setItem(NAME_KEY, v); }catch(e){}
+      applyIdentity();
+      cloudSaveSettings();
+    });
+    document.getElementById("settings-wakeword-input").addEventListener("change", function(){
+      const v = this.value.trim().toLowerCase();
+      if(!v) return;
+      CONFIG.wakeWord = v;
+      try{ localStorage.setItem(WAKE_KEY, v); }catch(e){}
+      applyIdentity();
+      if(!busy) setState("idle");
+      cloudSaveSettings();
+    });
     document.getElementById("settings-voice-select").addEventListener("change", function(){
       try{ localStorage.setItem(VOICE_KEY, this.value); }catch(e){}
       initVoices();
+      cloudSaveSettings();
+    });
+    document.querySelectorAll(".voice-filter").forEach(function(b){
+      b.addEventListener("click", function(){
+        voiceFilter = b.getAttribute("data-filter");
+        document.querySelectorAll(".voice-filter").forEach(function(x){ x.classList.toggle("active", x === b); });
+        refreshVoiceList();
+      });
     });
     document.getElementById("settings-rate-input").addEventListener("input", function(){
       const r = parseFloat(this.value);
       try{ localStorage.setItem(RATE_KEY, String(r)); }catch(e){}
       const rv = document.getElementById("settings-rate-val");
       if(rv) rv.textContent = r.toFixed(2) + "x";
+      cloudSaveSettings();
     });
     document.getElementById("settings-address-input").addEventListener("change", function(){
       const v = this.value.trim();
       if(!v) return;
       CONFIG.address = v;
       try{ localStorage.setItem("jarvis_address", v); }catch(e){}
+      cloudSaveSettings();
     });
     document.querySelectorAll(".theme-dot").forEach(function(b){
       b.addEventListener("click", function(){
         const t = THEMES[b.getAttribute("data-theme")];
-        if(t) applyTheme({ name: b.getAttribute("data-theme"), accent: t.accent, accent2: t.accent2 });
+        if(t){ applyTheme({ name: b.getAttribute("data-theme"), accent: t.accent, accent2: t.accent2 }); cloudSaveSettings(); }
       });
     });
     document.getElementById("theme-accent-input").addEventListener("input", function(){
       const cur = getSavedTheme();
       applyTheme({ name: "custom", accent: this.value, accent2: cur.accent2 });
+      cloudSaveSettings();
     });
     document.getElementById("theme-accent2-input").addEventListener("input", function(){
       const cur = getSavedTheme();
       applyTheme({ name: "custom", accent: cur.accent, accent2: this.value });
+      cloudSaveSettings();
     });
     applyAdminMode();
 
@@ -255,6 +310,7 @@
     startRecognition();
     renderGraph();
     cloudLoadNotes();
+    cloudLoadSettings();
     refreshWeather();
     setInterval(refreshWeather, 600000);
     refreshNews();
@@ -479,6 +535,86 @@
   const THEME_KEY = "jarvis_theme";
   const VOICE_KEY = "jarvis_voice_uri";
   const RATE_KEY = "jarvis_rate";
+  const NAME_KEY = "jarvis_name";
+  const WAKE_KEY = "jarvis_wakeword";
+
+  // As configurações vivem no celular (rápido, funciona offline) e na nuvem
+  // (Firestore, mesmo banco das notas) — assim sobrevivem a trocar de
+  // aparelho ou limpar os dados do navegador. A nuvem vale como verdade
+  // quando há diferença; sem nuvem, o app usa só o que está no celular.
+  function collectSettings(){
+    const t = getSavedTheme();
+    let voiceUri = null;
+    try{ voiceUri = localStorage.getItem(VOICE_KEY); }catch(e){}
+    const s = {
+      name: CONFIG.name, wakeWord: CONFIG.wakeWord, address: CONFIG.address,
+      themeName: t.name, accent: t.accent, accent2: t.accent2,
+      voiceUri: voiceUri, rate: getSavedRate()
+    };
+    try{ if(window.firebase) s.updatedAt = firebase.firestore.FieldValue.serverTimestamp(); }catch(e){}
+    return s;
+  }
+  function applySettings(s){
+    if(!s) return;
+    if(s.name && typeof s.name === "string"){
+      CONFIG.name = s.name;
+      try{ localStorage.setItem(NAME_KEY, s.name); }catch(e){}
+      applyIdentity();
+    }
+    if(s.wakeWord && typeof s.wakeWord === "string"){
+      CONFIG.wakeWord = s.wakeWord;
+      try{ localStorage.setItem(WAKE_KEY, s.wakeWord); }catch(e){}
+      applyIdentity();
+    }
+    if(s.address && typeof s.address === "string"){
+      CONFIG.address = s.address;
+      try{ localStorage.setItem("jarvis_address", s.address); }catch(e){}
+    }
+    if(s.accent && s.accent2){
+      applyTheme({ name: s.themeName || "custom", accent: s.accent, accent2: s.accent2 });
+    }
+    if(s.voiceUri){
+      try{ localStorage.setItem(VOICE_KEY, s.voiceUri); }catch(e){}
+      initVoices();
+    }
+    if(typeof s.rate === "number" && s.rate >= 0.7 && s.rate <= 1.3){
+      try{ localStorage.setItem(RATE_KEY, String(s.rate)); }catch(e){}
+    }
+    syncSettingsModal();
+    if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
+  }
+  let settingsSaveTimer = null;
+  function cloudSaveSettings(){
+    if(!db){ setSettingsCloudStatus("off"); return; }
+    setSettingsCloudStatus("saving");
+    if(settingsSaveTimer) clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = setTimeout(function(){
+      try{
+        db.collection("jarvis_settings").doc("main").set(collectSettings(), { merge: true })
+          .then(function(){ setSettingsCloudStatus("ok"); })
+          .catch(function(){ setSettingsCloudStatus("off"); });
+      }catch(e){ setSettingsCloudStatus("off"); }
+    }, 500);
+  }
+  function cloudLoadSettings(){
+    if(!db){ setSettingsCloudStatus("off"); return; }
+    setSettingsCloudStatus("saving");
+    db.collection("jarvis_settings").doc("main").get().then(function(doc){
+      if(doc.exists){
+        applySettings(doc.data() || {});
+        setSettingsCloudStatus("ok");
+      } else {
+        cloudSaveSettings(); // primeira vez: sobe as configurações atuais
+      }
+    }).catch(function(){ setSettingsCloudStatus("off"); });
+  }
+  function setSettingsCloudStatus(s){
+    const el = document.getElementById("settings-cloud-status");
+    if(!el) return;
+    if(s === "ok"){ el.textContent = "☁️ configurações salvas na nuvem ✓"; el.style.color = "#10b981"; }
+    else if(s === "saving"){ el.textContent = "☁️ salvando na nuvem…"; el.style.color = "#8a90a6"; }
+    else { el.textContent = "☁️ salvo só no celular (nuvem indisponível)"; el.style.color = "#ff5547"; }
+  }
 
   function getSavedTheme(){
     try{
@@ -511,19 +647,36 @@
     return 0.95;
   }
 
-  function openSettingsModal(){
-    if(!isAdmin) return;
-    refreshVoiceList();
+  function syncSettingsModal(){
+    const nameI = document.getElementById("settings-name-input");
+    if(nameI) nameI.value = CONFIG.name;
+    const wakeI = document.getElementById("settings-wakeword-input");
+    if(wakeI) wakeI.value = CONFIG.wakeWord;
     const addr = document.getElementById("settings-address-input");
     if(addr) addr.value = CONFIG.address;
     const rate = document.getElementById("settings-rate-input");
     const rateVal = document.getElementById("settings-rate-val");
     if(rate) rate.value = getSavedRate();
     if(rateVal) rateVal.textContent = getSavedRate().toFixed(2) + "x";
+    refreshVoiceList();
+  }
+  function openSettingsModal(){
+    if(!isAdmin) return;
+    syncSettingsModal();
     document.getElementById("settings-modal").style.display = "flex";
   }
   function closeSettingsModal(){
     document.getElementById("settings-modal").style.display = "none";
+  }
+  // Filtro de vozes: Todas / Masculinas / Femininas. A lista vem do celular
+  // (vozes do sistema) — dá para baixar mais vozes grátis em Ajustes do
+  // iPhone → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil).
+  let voiceFilter = "all";
+  function voiceGenderOf(v){
+    const n = v.name || "";
+    if(/female|mulher|luciana|joana|fernanda|maria|samantha|leticia|helena/i.test(n)) return "feminina";
+    if(/male|homem|daniel|ricardo|felipe|bruno|alex|diego|rafael|pedro/i.test(n)) return "masculina";
+    return "outra";
   }
   function refreshVoiceList(){
     const sel = document.getElementById("settings-voice-select");
@@ -532,9 +685,28 @@
     let pt = voices.filter(function(v){ return /pt[-_]BR|pt[-_]PT/i.test(v.lang); });
     if(!pt.length) pt = voices.filter(function(v){ return /^pt/i.test(v.lang); });
     if(!pt.length) pt = voices;
+    let list = pt;
+    if(voiceFilter !== "all"){
+      list = pt.filter(function(v){ return voiceGenderOf(v) === voiceFilter; });
+    }
+    // A voz atual sempre aparece na lista, mesmo fora do filtro ativo.
     const current = selectedVoice ? selectedVoice.voiceURI : null;
+    if(current && !list.some(function(v){ return v.voiceURI === current; })){
+      const cur = pt.find(function(v){ return v.voiceURI === current; });
+      if(cur) list = [cur].concat(list);
+    }
     sel.innerHTML = "";
-    pt.forEach(function(v){
+    if(!list.length){
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = voiceFilter === "masculina"
+        ? "Nenhuma voz masculina instalada — baixe em Ajustes do iPhone"
+        : "Nenhuma voz feminina instalada — baixe em Ajustes do iPhone";
+      opt.disabled = true;
+      sel.appendChild(opt);
+      return;
+    }
+    list.forEach(function(v){
       const opt = document.createElement("option");
       opt.value = v.voiceURI;
       opt.textContent = v.name + " (" + v.lang + ")";
@@ -542,12 +714,12 @@
     });
     let savedUri = null;
     try{ savedUri = localStorage.getItem(VOICE_KEY); }catch(e){}
-    if(savedUri && pt.some(function(v){ return v.voiceURI === savedUri; })){
+    if(savedUri && list.some(function(v){ return v.voiceURI === savedUri; })){
       sel.value = savedUri;
     } else if(current){
       sel.value = current;
     }
-    if(!sel.value && pt.length){ sel.value = pt[0].voiceURI; }
+    if(!sel.value && list.length){ sel.value = list[0].voiceURI; }
   }
   function previewVoice(){
     if(!("speechSynthesis" in window)) return;
