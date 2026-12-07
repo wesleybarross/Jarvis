@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "19.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "20.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -524,20 +524,47 @@
     systemSpeak(text);
   }
 
+  // Fala isolada (botão de teste): não mexe no estado do app e contorna o
+  // bug do iOS em que cancel() seguido de speak() no mesmo instante
+  // cancela a fala antes dela começar.
+  function speakNow(text, voice){
+    if(!("speechSynthesis" in window)) return;
+    const doSpeak = function(){
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "pt-BR";
+      u.rate = getSavedRate();
+      if(voice) u.voice = voice;
+      speechSynthesis.speak(u);
+    };
+    if(speechSynthesis.speaking || speechSynthesis.pending){
+      try{ speechSynthesis.cancel(); }catch(e){}
+      setTimeout(doSpeak, 150);
+    } else {
+      doSpeak();
+    }
+  }
+
   function systemSpeak(text){
     if(!("speechSynthesis" in window)){
       setBusy(false);
       return;
     }
-    try{ speechSynthesis.cancel(); }catch(e){}
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = "pt-BR";
-    u.rate = getSavedRate(); // ritmo salvo nas configurações
-    if(selectedVoice) u.voice = selectedVoice;
-    u.onend = function(){ setBusy(false); };
-    u.onerror = function(){ setBusy(false); };
-    setState("speaking");
-    speechSynthesis.speak(u);
+    const doSpeak = function(){
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "pt-BR";
+      u.rate = getSavedRate(); // ritmo salvo nas configurações
+      if(selectedVoice) u.voice = selectedVoice;
+      u.onend = function(){ setBusy(false); };
+      u.onerror = function(){ setBusy(false); };
+      setState("speaking");
+      speechSynthesis.speak(u);
+    };
+    if(speechSynthesis.speaking || speechSynthesis.pending){
+      try{ speechSynthesis.cancel(); }catch(e){}
+      setTimeout(doSpeak, 150);
+    } else {
+      doSpeak();
+    }
   }
 
   /* ===================== ADMIN (perfil administrador + PIN) ===================== */
@@ -758,6 +785,8 @@
   }
 
   function syncSettingsModal(){
+    voiceFilter = "all"; // ao abrir, sempre mostra todas as vozes (o filtro não fica preso)
+    document.querySelectorAll(".voice-filter").forEach(function(x){ x.classList.toggle("active", x.getAttribute("data-filter") === "all"); });
     const nameI = document.getElementById("settings-name-input");
     if(nameI) nameI.value = CONFIG.name;
     const wakeI = document.getElementById("settings-wakeword-input");
@@ -840,8 +869,24 @@
     if(!sel.value && list.length){ sel.value = list[0].voiceURI; }
   }
   function previewVoice(){
-    setBusy(true);
-    speak("Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.");
+    const sample = "Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.";
+    if(getTtsEngine() === "google"){
+      let key = "";
+      try{ key = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){}
+      if(key){ cloudSpeak(sample); return; }
+      speakNow("Para testar a voz do Google, primeiro cole a chave da API nas configurações.", selectedVoice);
+      return;
+    }
+    // Usa a voz escolhida na lista (não só a voz ativa), para o teste
+    // refletir exatamente o que está selecionado.
+    let v = selectedVoice;
+    const sel = document.getElementById("settings-voice-select");
+    if(sel && sel.value){
+      const voices = speechSynthesis.getVoices() || [];
+      const found = voices.find(function(x){ return x.voiceURI === sel.value; });
+      if(found) v = found;
+    }
+    speakNow(sample, v);
   }
 
   /* ===================== CONTEXTO AO VIVO (clima + data/hora) ===================== */
