@@ -378,7 +378,10 @@
     }catch(e){}
   }
 
-  let liveNews = ""; // manchetes do dia (Brasil/mundo), atualizadas a cada 30 min
+  let liveNews = ""; // notícias do dia com resumo (Brasil/mundo), atualizadas a cada 30 min
+  function cleanText(s){
+    return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  }
   function refreshNews(){
     try{
       const c = new AbortController();
@@ -389,11 +392,17 @@
         .then(function(d){
           const items = (d && d.items) || [];
           if(!items.length) return;
-          const heads = items.slice(0, 8).map(function(it, i){
-            const title = String(it.title || "").replace(/\s+/g, " ").trim().slice(0, 110);
-            return (i + 1) + ") " + title;
+          const heads = items.slice(0, 6).map(function(it, i){
+            const title = cleanText(it.title).slice(0, 110);
+            let desc = cleanText(it.description || it.content || "");
+            desc = desc.replace(/Veja mais manchetes e perspectivas no Google Notícias\.?/gi, "").trim();
+            if(title && desc.toLowerCase().indexOf(title.toLowerCase()) === 0){
+              desc = desc.slice(title.length).replace(/^[-–—|:;\s]+/, "").trim();
+            }
+            desc = desc.slice(0, 280);
+            return (i + 1) + ") " + title + (desc ? " — " + desc : "");
           });
-          liveNews = "Manchetes de hoje: " + heads.join(" | ");
+          liveNews = "Notícias de hoje, com resumo de cada uma: " + heads.join(" | ");
         })
         .catch(function(){ /* sem notícias por enquanto; a resposta segue normal */ });
     }catch(e){}
