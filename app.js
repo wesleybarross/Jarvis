@@ -72,10 +72,10 @@
 
   // As regras do Firestore liberam só a coleção jarvis_notes, por isso as
   // configurações ficam guardadas lá dentro, num documento reservado
-  // (__settings__). O carregador de notas ignora documentos sem título e
+  // ("settings"). O carregador de notas ignora documentos sem título e
   // texto, e a limpeza de notas nunca apaga esse documento.
 
-  const SETTINGS_DOC_ID = "__settings__";
+  const SETTINGS_DOC_ID = "settings";
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
