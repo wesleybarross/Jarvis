@@ -42,3 +42,7 @@ A chave da API do Gemini fica só no seu aparelho — cole uma vez por aparelho,
 ## Tudo grátis
 
 O projeto usa só planos gratuitos: Gemini, Firebase Spark e GitHub Pages. Nenhum cartão é necessário.
+
+## Autor
+
+Feito por **Wesley Barros** — https://github.com/wesleybarross
