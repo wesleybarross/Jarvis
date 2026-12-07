@@ -816,7 +816,7 @@
     document.getElementById("settings-modal").style.display = "none";
   }
   // Filtro de vozes: Todas / Masculinas / Femininas. A lista vem do celular
-  // (vozes do sistema) — dá para baixar mais vozes grátis em Ajustes do
+  // (vozes do sistema) — mais vozes podem ser instaladas em Ajustes do
   // iPhone → Acessibilidade → Conteúdo Falado → Vozes → Português (Brasil).
   let voiceFilter = "all";
   function voiceGenderOf(v){
