@@ -12,12 +12,18 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "16.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "17.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
     const bv = document.querySelector(".boot-version");
     if(bv) bv.textContent = "v" + APP_VERSION + " · REBUILD";
+  }catch(e){}
+
+  // "Como o Jarvis te chama" — personalizável nas configurações (admin).
+  try{
+    const savedAddr = localStorage.getItem("jarvis_address");
+    if(savedAddr) CONFIG.address = savedAddr;
   }catch(e){}
 
   /* ===================== FIREBASE (Second Brain na nuvem — plano gratuito) ===================== */
@@ -209,6 +215,39 @@
     document.getElementById("admin-pin-input").addEventListener("keydown", function(e){
       if(e.key === "Enter"){ confirmAdminPin(); }
     });
+    document.getElementById("settings-btn").addEventListener("click", openSettingsModal);
+    document.getElementById("settings-close-btn").addEventListener("click", closeSettingsModal);
+    document.getElementById("settings-test-voice-btn").addEventListener("click", previewVoice);
+    document.getElementById("settings-voice-select").addEventListener("change", function(){
+      try{ localStorage.setItem(VOICE_KEY, this.value); }catch(e){}
+      initVoices();
+    });
+    document.getElementById("settings-rate-input").addEventListener("input", function(){
+      const r = parseFloat(this.value);
+      try{ localStorage.setItem(RATE_KEY, String(r)); }catch(e){}
+      const rv = document.getElementById("settings-rate-val");
+      if(rv) rv.textContent = r.toFixed(2) + "x";
+    });
+    document.getElementById("settings-address-input").addEventListener("change", function(){
+      const v = this.value.trim();
+      if(!v) return;
+      CONFIG.address = v;
+      try{ localStorage.setItem("jarvis_address", v); }catch(e){}
+    });
+    document.querySelectorAll(".theme-dot").forEach(function(b){
+      b.addEventListener("click", function(){
+        const t = THEMES[b.getAttribute("data-theme")];
+        if(t) applyTheme({ name: b.getAttribute("data-theme"), accent: t.accent, accent2: t.accent2 });
+      });
+    });
+    document.getElementById("theme-accent-input").addEventListener("input", function(){
+      const cur = getSavedTheme();
+      applyTheme({ name: "custom", accent: this.value, accent2: cur.accent2 });
+    });
+    document.getElementById("theme-accent2-input").addEventListener("input", function(){
+      const cur = getSavedTheme();
+      applyTheme({ name: "custom", accent: cur.accent, accent2: this.value });
+    });
     applyAdminMode();
 
     initVoices();
@@ -336,16 +375,21 @@
       let pt = voices.filter(function(v){ return /pt[-_]BR|pt[-_]PT/i.test(v.lang); });
       if(!pt.length) pt = voices.filter(function(v){ return /^pt/i.test(v.lang); });
       if(!pt.length) pt = voices;
-      const genderRe = CONFIG.voiceGender === "feminina"
-        ? /female|mulher|luciana|joana|fernanda|maria/i
-        : /male|homem|daniel|ricardo|felipe|bruno/i;
-      let v = pt.find(function(v){ return genderRe.test(v.name); });
+      let savedUri = null;
+      try{ savedUri = localStorage.getItem(VOICE_KEY); }catch(e){}
+      let v = savedUri ? pt.find(function(x){ return x.voiceURI === savedUri; }) : null;
+      if(!v){
+        const genderRe = CONFIG.voiceGender === "feminina"
+          ? /female|mulher|luciana|joana|fernanda|maria/i
+          : /male|homem|daniel|ricardo|felipe|bruno/i;
+        v = pt.find(function(x){ return genderRe.test(x.name); });
+      }
       if(!v) v = pt[0] || null;
       selectedVoice = v;
     }
     if("speechSynthesis" in window){
       pick();
-      speechSynthesis.onvoiceschanged = pick;
+      speechSynthesis.onvoiceschanged = function(){ pick(); refreshVoiceList(); };
     }
   }
 
@@ -358,7 +402,7 @@
     try{ speechSynthesis.cancel(); }catch(e){}
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "pt-BR";
-    u.rate = 0.95; // ritmo levemente mais lento soa mais natural
+    u.rate = getSavedRate(); // ritmo salvo nas configurações
     if(selectedVoice) u.voice = selectedVoice;
     u.onend = function(){ setBusy(false); };
     u.onerror = function(){ setBusy(false); };
@@ -383,6 +427,8 @@
     if(reloadBtn) reloadBtn.style.display = isAdmin ? "" : "none";
     const adminBtn = document.getElementById("admin-btn");
     if(adminBtn) adminBtn.textContent = isAdmin ? "🔓" : "🔒";
+    const setBtn = document.getElementById("settings-btn");
+    if(setBtn) setBtn.style.display = isAdmin ? "" : "none";
   }
 
   function openAdminModal(){
@@ -420,6 +466,101 @@
       input.value = "";
       input.focus();
     }
+  }
+
+  /* ===================== CONFIGURAÇÕES (cores, voz, tratamento) ===================== */
+  const THEMES = {
+    reator:   { label: "Azul Reator", accent: "#2fb8ff", accent2: "#8b5cf6" },
+    ironman:  { label: "Vermelho Iron Man", accent: "#ff5547", accent2: "#ffb347" },
+    matrix:   { label: "Verde Matrix", accent: "#10b981", accent2: "#2dd4ff" },
+    roxo:     { label: "Roxo", accent: "#a855f7", accent2: "#ec4899" },
+    dourado:  { label: "Dourado", accent: "#f59e0b", accent2: "#f97316" }
+  };
+  const THEME_KEY = "jarvis_theme";
+  const VOICE_KEY = "jarvis_voice_uri";
+  const RATE_KEY = "jarvis_rate";
+
+  function getSavedTheme(){
+    try{
+      const raw = localStorage.getItem(THEME_KEY);
+      if(raw){ const t = JSON.parse(raw); if(t && t.accent && t.accent2) return t; }
+    }catch(e){}
+    return { name: "reator", accent: THEMES.reator.accent, accent2: THEMES.reator.accent2 };
+  }
+  function applyTheme(t){
+    const root = document.documentElement;
+    root.style.setProperty("--accent", t.accent);
+    root.style.setProperty("--accent2", t.accent2);
+    try{ localStorage.setItem(THEME_KEY, JSON.stringify(t)); }catch(e){}
+    const a1 = document.getElementById("theme-accent-input");
+    const a2 = document.getElementById("theme-accent2-input");
+    if(a1) a1.value = t.accent;
+    if(a2) a2.value = t.accent2;
+    document.querySelectorAll(".theme-dot").forEach(function(b){
+      b.style.outline = (b.getAttribute("data-theme") === t.name) ? "2px solid #fff" : "none";
+    });
+  }
+  function applySavedTheme(){ applyTheme(getSavedTheme()); }
+  applySavedTheme();
+
+  function getSavedRate(){
+    try{
+      const r = parseFloat(localStorage.getItem(RATE_KEY));
+      if(r >= 0.7 && r <= 1.3) return r;
+    }catch(e){}
+    return 0.95;
+  }
+
+  function openSettingsModal(){
+    if(!isAdmin) return;
+    refreshVoiceList();
+    const addr = document.getElementById("settings-address-input");
+    if(addr) addr.value = CONFIG.address;
+    const rate = document.getElementById("settings-rate-input");
+    const rateVal = document.getElementById("settings-rate-val");
+    if(rate) rate.value = getSavedRate();
+    if(rateVal) rateVal.textContent = getSavedRate().toFixed(2) + "x";
+    document.getElementById("settings-modal").style.display = "flex";
+  }
+  function closeSettingsModal(){
+    document.getElementById("settings-modal").style.display = "none";
+  }
+  function refreshVoiceList(){
+    const sel = document.getElementById("settings-voice-select");
+    if(!sel || !("speechSynthesis" in window)) return;
+    const voices = speechSynthesis.getVoices() || [];
+    let pt = voices.filter(function(v){ return /pt[-_]BR|pt[-_]PT/i.test(v.lang); });
+    if(!pt.length) pt = voices.filter(function(v){ return /^pt/i.test(v.lang); });
+    if(!pt.length) pt = voices;
+    const current = selectedVoice ? selectedVoice.voiceURI : null;
+    sel.innerHTML = "";
+    pt.forEach(function(v){
+      const opt = document.createElement("option");
+      opt.value = v.voiceURI;
+      opt.textContent = v.name + " (" + v.lang + ")";
+      sel.appendChild(opt);
+    });
+    let savedUri = null;
+    try{ savedUri = localStorage.getItem(VOICE_KEY); }catch(e){}
+    if(savedUri && pt.some(function(v){ return v.voiceURI === savedUri; })){
+      sel.value = savedUri;
+    } else if(current){
+      sel.value = current;
+    }
+    if(!sel.value && pt.length){ sel.value = pt[0].voiceURI; }
+  }
+  function previewVoice(){
+    if(!("speechSynthesis" in window)) return;
+    try{ speechSynthesis.cancel(); }catch(e){}
+    const sel = document.getElementById("settings-voice-select");
+    const voices = speechSynthesis.getVoices() || [];
+    const v = sel && sel.value ? voices.find(function(x){ return x.voiceURI === sel.value; }) : selectedVoice;
+    const u = new SpeechSynthesisUtterance("Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.");
+    u.lang = "pt-BR";
+    const rate = document.getElementById("settings-rate-input");
+    u.rate = rate ? parseFloat(rate.value) : getSavedRate();
+    if(v) u.voice = v;
+    speechSynthesis.speak(u);
   }
 
   /* ===================== CONTEXTO AO VIVO (clima + data/hora) ===================== */
