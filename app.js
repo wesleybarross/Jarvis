@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "18.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "19.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -217,6 +217,7 @@
     document.getElementById("mic-btn").addEventListener("click", armCommand);
     document.getElementById("stop-btn").addEventListener("click", function(){
       try{ speechSynthesis.cancel(); }catch(e){}
+      stopCloudAudio();
       setState("idle");
       setBusy(false);
     });
@@ -265,6 +266,20 @@
       try{ localStorage.setItem(VOICE_KEY, this.value); }catch(e){}
       initVoices();
       cloudSaveSettings();
+    });
+    document.getElementById("settings-tts-engine-select").addEventListener("change", function(){
+      try{ localStorage.setItem(TTS_ENGINE_KEY, this.value); }catch(e){}
+      updateTtsEngineUI();
+      cloudSaveSettings();
+    });
+    document.getElementById("settings-google-voice-select").addEventListener("change", function(){
+      try{ localStorage.setItem(GOOGLE_VOICE_KEY, this.value); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("settings-save-tts-key-btn").addEventListener("click", function(){
+      const v = document.getElementById("google-tts-key-input").value.trim();
+      if(v){ localStorage.setItem(GOOGLE_TTS_KEY, v); } else { localStorage.removeItem(GOOGLE_TTS_KEY); }
+      updateTtsKeyStatus();
     });
     document.querySelectorAll(".voice-filter").forEach(function(b){
       b.addEventListener("click", function(){
@@ -449,8 +464,67 @@
     }
   }
 
+  // Voz do Google na nuvem (Cloud Text-to-Speech): vozes mais naturais
+  // (Neural2, Wavenet, Chirp 3 HD). Precisa da chave da API do Google Cloud
+  // e de faturamento ativo no projeto (a cota gratuita cobre o uso normal).
+  // A chave fica só no celular — nunca vai para a nuvem. Se a nuvem falhar,
+  // a voz do celular assume na hora.
+  let cloudAudio = null;
+  function stopCloudAudio(){
+    if(cloudAudio){ try{ cloudAudio.pause(); }catch(e){} cloudAudio = null; }
+  }
+  function getTtsEngine(){
+    try{ return localStorage.getItem(TTS_ENGINE_KEY) || "system"; }catch(e){ return "system"; }
+  }
+  function getGoogleVoice(){
+    try{ return localStorage.getItem(GOOGLE_VOICE_KEY) || "pt-BR-Neural2-A"; }catch(e){ return "pt-BR-Neural2-A"; }
+  }
+  function cloudSpeak(text){
+    let key = "";
+    try{ key = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){}
+    if(!key){ systemSpeak(text); return; }
+    setBusy(true);
+    setState("speaking");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function(){ controller.abort(); }, 20000);
+    const isChirp = getGoogleVoice().indexOf("Chirp3-HD") !== -1; // Chirp não aceita speakingRate
+    const audioConfig = { audioEncoding: "MP3" };
+    if(!isChirp) audioConfig.speakingRate = getSavedRate();
+    fetch("https://texttospeech.googleapis.com/v1/text:synthesize?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        input: { text: text },
+        voice: { languageCode: "pt-BR", name: getGoogleVoice() },
+        audioConfig: audioConfig
+      }),
+      signal: controller.signal
+    })
+    .then(function(r){
+      if(!r.ok){ throw new Error("tts_http_" + r.status); }
+      return r.json();
+    })
+    .then(function(data){
+      clearTimeout(timeoutId);
+      const b64 = data && data.audioContent;
+      if(!b64){ systemSpeak(text); return; }
+      const audio = new Audio("data:audio/mp3;base64," + b64);
+      cloudAudio = audio;
+      audio.onended = function(){ cloudAudio = null; setBusy(false); };
+      audio.onerror = function(){ cloudAudio = null; systemSpeak(text); };
+      audio.play().catch(function(){ cloudAudio = null; systemSpeak(text); });
+    })
+    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text); });
+  }
+
   function speak(text){
     document.getElementById("resp-line").textContent = text;
+    stopCloudAudio();
+    if(getTtsEngine() === "google"){ cloudSpeak(text); return; }
+    systemSpeak(text);
+  }
+
+  function systemSpeak(text){
     if(!("speechSynthesis" in window)){
       setBusy(false);
       return;
@@ -537,6 +611,33 @@
   const RATE_KEY = "jarvis_rate";
   const NAME_KEY = "jarvis_name";
   const WAKE_KEY = "jarvis_wakeword";
+  const TTS_ENGINE_KEY = "jarvis_tts_engine"; // "system" (voz do celular) ou "google" (nuvem)
+  const GOOGLE_TTS_KEY = "google_tts_key"; // chave do Google Cloud — fica só no celular
+  const GOOGLE_VOICE_KEY = "jarvis_google_voice";
+  const GOOGLE_VOICES = [
+    "pt-BR-Neural2-A", "pt-BR-Neural2-B", "pt-BR-Neural2-C",
+    "pt-BR-Wavenet-A", "pt-BR-Wavenet-B", "pt-BR-Wavenet-C",
+    "pt-BR-Standard-A", "pt-BR-Standard-B",
+    "pt-BR-Chirp3-HD-Achernar", "pt-BR-Chirp3-HD-Algenib",
+    "pt-BR-Chirp3-HD-Aoede", "pt-BR-Chirp3-HD-Enceladus",
+    "pt-BR-Chirp3-HD-Kore", "pt-BR-Chirp3-HD-Puck",
+    "pt-BR-Chirp3-HD-Zephyr", "pt-BR-Chirp3-HD-Orus"
+  ];
+  function updateTtsEngineUI(){
+    const engine = getTtsEngine();
+    const sysBlock = document.getElementById("tts-system-block");
+    const gBlock = document.getElementById("tts-google-block");
+    if(sysBlock) sysBlock.style.display = engine === "google" ? "none" : "";
+    if(gBlock) gBlock.style.display = engine === "google" ? "" : "none";
+  }
+  function updateTtsKeyStatus(){
+    const el = document.getElementById("tts-key-status");
+    if(!el) return;
+    let has = false;
+    try{ has = !!localStorage.getItem(GOOGLE_TTS_KEY); }catch(e){}
+    if(has){ el.textContent = "CHAVE OK"; el.className = "key-status ok"; }
+    else { el.textContent = "SEM CHAVE"; el.className = "key-status no"; }
+  }
 
   // As configurações vivem no celular (rápido, funciona offline) e na nuvem
   // (Firestore, mesmo banco das notas) — assim sobrevivem a trocar de
@@ -549,7 +650,9 @@
     const s = {
       name: CONFIG.name, wakeWord: CONFIG.wakeWord, address: CONFIG.address,
       themeName: t.name, accent: t.accent, accent2: t.accent2,
-      voiceUri: voiceUri, rate: getSavedRate()
+      voiceUri: voiceUri, rate: getSavedRate(),
+      ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice()
+      // a chave do Google TTS NÃO vai para a nuvem (fica só no celular)
     };
     try{ if(window.firebase) s.updatedAt = firebase.firestore.FieldValue.serverTimestamp(); }catch(e){}
     return s;
@@ -579,6 +682,13 @@
     }
     if(typeof s.rate === "number" && s.rate >= 0.7 && s.rate <= 1.3){
       try{ localStorage.setItem(RATE_KEY, String(s.rate)); }catch(e){}
+    }
+    if(s.ttsEngine === "system" || s.ttsEngine === "google"){
+      try{ localStorage.setItem(TTS_ENGINE_KEY, s.ttsEngine); }catch(e){}
+      updateTtsEngineUI();
+    }
+    if(s.googleVoice && typeof s.googleVoice === "string" && GOOGLE_VOICES.indexOf(s.googleVoice) !== -1){
+      try{ localStorage.setItem(GOOGLE_VOICE_KEY, s.googleVoice); }catch(e){}
     }
     syncSettingsModal();
     if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
@@ -658,6 +768,14 @@
     const rateVal = document.getElementById("settings-rate-val");
     if(rate) rate.value = getSavedRate();
     if(rateVal) rateVal.textContent = getSavedRate().toFixed(2) + "x";
+    const engineSel = document.getElementById("settings-tts-engine-select");
+    if(engineSel) engineSel.value = getTtsEngine();
+    const gSel = document.getElementById("settings-google-voice-select");
+    if(gSel) gSel.value = getGoogleVoice();
+    const tk = document.getElementById("google-tts-key-input");
+    if(tk){ try{ tk.value = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){} }
+    updateTtsEngineUI();
+    updateTtsKeyStatus();
     refreshVoiceList();
   }
   function openSettingsModal(){
@@ -722,17 +840,8 @@
     if(!sel.value && list.length){ sel.value = list[0].voiceURI; }
   }
   function previewVoice(){
-    if(!("speechSynthesis" in window)) return;
-    try{ speechSynthesis.cancel(); }catch(e){}
-    const sel = document.getElementById("settings-voice-select");
-    const voices = speechSynthesis.getVoices() || [];
-    const v = sel && sel.value ? voices.find(function(x){ return x.voiceURI === sel.value; }) : selectedVoice;
-    const u = new SpeechSynthesisUtterance("Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.");
-    u.lang = "pt-BR";
-    const rate = document.getElementById("settings-rate-input");
-    u.rate = rate ? parseFloat(rate.value) : getSavedRate();
-    if(v) u.voice = v;
-    speechSynthesis.speak(u);
+    setBusy(true);
+    speak("Olá, " + CONFIG.address + ". Sistemas online e prontos para ajudar.");
   }
 
   /* ===================== CONTEXTO AO VIVO (clima + data/hora) ===================== */
