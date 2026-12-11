@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=23">
+<link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.4 · REBUILD</div>
+    <div class="boot-version">v3.5 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -243,21 +243,25 @@
 
     <div id="auto-toast" role="status"></div>
 
-    <!-- ===== MAPA MUNDIAL DE CÂMERAS (área própria, recolhida) ===== -->
+    <!-- ===== GLOBO DE CÂMERAS (HUD, recolhido) ===== -->
     <div class="brain-panel cameras-panel" id="cameras-panel">
       <button type="button" class="cameras-toggle" id="cameras-toggle" aria-expanded="false" aria-controls="cameras-body">
         <span>
-          <span class="brain-title">🌍 MAPA DE CÂMERAS</span>
-          <span class="brain-sub">câmeras públicas pelo mundo — toque para abrir, escolha o local no mapa ou diga "mapa de câmeras"</span>
+          <span class="brain-title">🌍 GLOBO DE CÂMERAS</span>
+          <span class="brain-sub">gire o planeta, toque num ponto luminoso ou diga "câmera de Londres"</span>
         </span>
         <span class="cameras-chevron" aria-hidden="true">▾</span>
       </button>
       <div id="cameras-body" style="display:none">
-        <div class="worldcam-search-row">
-          <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país (ex.: Londres, Nova York, Auckland)" maxlength="60">
+        <div class="globe-stage" id="globe-stage">
+          <canvas id="worldcam-globe" aria-label="Globo interativo com pontos de câmeras pelo mundo"></canvas>
+          <div class="globe-hud globe-hud-top"><span class="globe-dot-live"></span><span id="globe-status">CÂMERAS CONECTADAS</span></div>
+          <div class="globe-hud globe-hud-bottom" id="globe-place">Arraste para girar · toque num ponto para voar até lá</div>
         </div>
-        <div id="worldcam-map" class="worldcam-map" aria-label="Mapa mundial de câmeras"></div>
-        <div id="worldcam-map-note" class="traffic-note">Mapa: © OpenStreetMap · © CARTO. Toque num ponto para ver a câmera daquele lugar.</div>
+        <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada a cada 30 segundos.</div>
+        <div class="worldcam-search-row">
+          <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país" maxlength="60" aria-label="Buscar cidade ou país">
+        </div>
         <div id="worldcam-list" class="worldcam-list"></div>
         <div id="worldcam-viewer" class="worldcam-viewer" style="display:none">
           <div class="worldcam-viewer-head">
@@ -270,16 +274,17 @@
           </div>
           <div id="worldcam-viewer-meta" class="camera-meta"></div>
         </div>
-        <div class="brain-title worldcam-subtitle">📷 CÂMERAS DE SÃO PAULO (CET-SP)</div>
-        <div id="cameras-grid" class="cameras-grid"></div>
-        <div class="cameras-links">
-          <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Câmeras CET-SP (capital)</a>
-          <a class="btn traffic-open" href="https://dersp.der.sp.gov.br/WebSite/Servicos/ServicosOnline/CondicaoRodovias.aspx" target="_blank" rel="noopener">Câmeras DER-SP (rodovias)</a>
-        </div>
-        <div class="traffic-note">Imagens públicas da CET-SP, atualizadas a cada 30 segundos enquanto esta área estiver aberta. Toque numa câmera para ampliar. As câmeras das rodovias estaduais ficam no DER-SP (link acima). Em acidentes graves, a CET pode retirar imagens do ar temporariamente.</div>
+        <details class="cet-details" id="cet-details">
+          <summary>📷 Câmeras de São Paulo · CET-SP</summary>
+          <div id="cameras-grid" class="cameras-grid"></div>
+          <div class="cameras-links">
+            <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Câmeras CET-SP (capital)</a>
+            <a class="btn traffic-open" href="https://dersp.der.sp.gov.br/WebSite/Servicos/ServicosOnline/CondicaoRodovias.aspx" target="_blank" rel="noopener">Câmeras DER-SP (rodovias)</a>
+          </div>
+          <div class="traffic-note">Imagens públicas da CET-SP, atualizadas a cada 30 segundos enquanto esta área estiver aberta. Toque numa câmera para ampliar. Rodovias estaduais ficam no DER-SP. Em acidentes graves, a CET pode retirar imagens do ar temporariamente.</div>
+        </details>
       </div>
     </div>
-
 
     <!-- ===== HISTÓRICO DA CONVERSA (só neste aparelho) ===== -->
     <div class="brain-panel history-panel" id="history-panel">
@@ -595,6 +600,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.4"></script>
+<script src="app.js?v=3.5"></script>
 </body>
 </html>

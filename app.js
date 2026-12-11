@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.4"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1572,7 +1572,7 @@
     { id: 222, name: "Rua Hélio Pellegrino x Rua Diogo Jácome" },
     { id: 180, name: "Rua da Consolação x Rua Caio Prado" }
   ];
-  /* Mapa mundial de câmeras (v3.4): conjunto curado de câmeras públicas
+  /* Globo de câmeras (v3.4/v3.5): conjunto curado de câmeras públicas
      oficiais verificadas em 11/12/2026 (catálogos abertos, sem chave):
      CET-SP (São Paulo), TfL JamCams (Londres), NYC DOT (Nova York),
      Caltrans (Los Angeles), DriveBC (Colúmbia Britânica/Canadá),
@@ -1602,55 +1602,291 @@
     { key:"auckland-carrington", name:"SH16 Carrington Rd Overbridge", city:"Auckland", country:"Nova Zelândia", lat:-36.87173, lon:174.71018, img:"https://trafficnz.info/camera/654.jpg", source:"NZ Transport Agency", aliases:["auckland","nova zelandia","new zealand"] },
     { key:"auckland-greville", name:"SH1 Greville Rd", city:"Auckland", country:"Nova Zelândia", lat:-36.735, lon:174.717, img:"https://trafficnz.info/camera/10.jpg", source:"NZ Transport Agency", aliases:["auckland","nova zelandia","new zealand"] }
   ];
-  let worldCamMap = null;
   let worldCamSelected = null;
-  let leafletLoading = null;
-
-  function worldCamImgUrl(cam){
-    return cam.img + (cam.img.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
+  /* Globo HUD de câmeras (v3.5): Terra ortográfica em canvas, girando
+     devagar, continentes em pontos luminosos (D3 geo + world-atlas
+     carregados preguiçosamente ao abrir a área; sem eles, o globo
+     continua com grade, anéis e pontos, e a lista funciona). */
+  const globe = {
+    raf: null, lambda: 35, phi: -18, dragging: false, lastX: 0, lastY: 0,
+    moved: 0, fly: null, land: null, landDots: null, d3ready: false,
+    loading: null, lastTs: 0, resumeAt: 0
+  };
+  function globeReducedMotion(){
+    try{ return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){ return false; }
   }
-  function loadLeaflet(){
-    if(window.L) return Promise.resolve(window.L);
-    if(leafletLoading) return leafletLoading;
-    leafletLoading = new Promise(function(resolve, reject){
-      const css = document.createElement("link");
-      css.rel = "stylesheet";
-      css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-      document.head.appendChild(css);
-      const js = document.createElement("script");
-      js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-      js.onload = function(){ resolve(window.L); };
-      js.onerror = function(){ leafletLoading = null; reject(new Error("leaflet")); };
-      document.head.appendChild(js);
+  function globeColors(){
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      accent: (cs.getPropertyValue("--accent") || "#2fb8ff").trim(),
+      accent2: (cs.getPropertyValue("--accent2") || "#8b5cf6").trim()
+    };
+  }
+  function loadScriptOnce(src){
+    return new Promise(function(resolve, reject){
+      const s = document.createElement("script");
+      s.src = src; s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
     });
-    return leafletLoading;
   }
-  function initWorldCamMap(){
-    const el = document.getElementById("worldcam-map");
-    if(!el) return;
-    if(worldCamMap){
-      setTimeout(function(){ try{ worldCamMap.invalidateSize(); }catch(e){} }, 60);
-      return;
-    }
-    loadLeaflet().then(function(L){
-      if(worldCamMap || !camerasOpen) return;
-      worldCamMap = L.map(el, { worldCopyJump: true, scrollWheelZoom: true }).setView([20, 0], 2);
-      L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OpenStreetMap contributors &copy; CARTO",
-        subdomains: "abcd", maxZoom: 19
-      }).addTo(worldCamMap);
-      WORLD_CAMERAS.forEach(function(cam){
-        const icon = L.divIcon({ className: "", html: '<div class="worldcam-pin" title="' + esc(cam.city) + '"></div>', iconSize: [14, 14], iconAnchor: [7, 7] });
-        L.marker([cam.lat, cam.lon], { icon: icon, title: cam.city + " — " + cam.name })
-          .addTo(worldCamMap)
-          .on("click", function(){ selectWorldCamera(cam.key, true); });
+  function loadGlobeData(){
+    if(globe.loading) return globe.loading;
+    globe.loading = Promise.all([
+      loadScriptOnce("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"),
+      loadScriptOnce("https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js")
+    ]).then(function(){
+      return fetch("https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json").then(function(r){
+        if(!r.ok) throw new Error("atlas");
+        return r.json();
       });
-      setTimeout(function(){ try{ worldCamMap.invalidateSize(); }catch(e){} }, 80);
+    }).then(function(topo){
+      globe.land = window.topojson.feature(topo, topo.objects.land);
+      globe.d3ready = !!(window.d3 && window.d3.geoOrthographic);
+      // Pontos de terra pré-calculados (grade lat/lon dentro dos continentes)
+      const dots = [];
+      for(let lat = -58; lat <= 84; lat += 2.4){
+        const step = 2.4 / Math.max(0.28, Math.cos(lat * Math.PI / 180));
+        for(let lon = -180; lon < 180; lon += step){
+          if(window.d3.geoContains(globe.land, [lon, lat])) dots.push([lon, lat]);
+        }
+      }
+      globe.landDots = dots;
     }).catch(function(){
       const note = document.getElementById("worldcam-map-note");
-      if(note) note.textContent = "Não consegui carregar o mapa agora — escolha o local na lista abaixo.";
-      el.style.display = "none";
+      if(note) note.textContent = "Não consegui carregar os continentes agora — o globo segue com os pontos e a lista de lugares funciona.";
     });
+    return globe.loading;
+  }
+  function globeCityPoints(){
+    const byCity = {};
+    WORLD_CAMERAS.forEach(function(cam){
+      if(!byCity[cam.city]) byCity[cam.city] = { city: cam.city, country: cam.country, lat: 0, lon: 0, cams: [] };
+      byCity[cam.city].lat += cam.lat; byCity[cam.city].lon += cam.lon;
+      byCity[cam.city].cams.push(cam);
+    });
+    return Object.keys(byCity).map(function(k){
+      const p = byCity[k];
+      p.lat /= p.cams.length; p.lon /= p.cams.length;
+      return p;
+    });
+  }
+  function globeProject(lon, lat, cx, cy, r){
+    // Projeção ortográfica própria (vale com ou sem D3): devolve null atrás do globo.
+    const lam = globe.lambda * Math.PI / 180, phi = globe.phi * Math.PI / 180;
+    const lo = lon * Math.PI / 180, la = lat * Math.PI / 180;
+    const cosc = Math.sin(phi) * Math.sin(la) + Math.cos(phi) * Math.cos(la) * Math.cos(lo - lam);
+    if(cosc < 0.02) return null;
+    return {
+      x: cx + r * Math.cos(la) * Math.sin(lo - lam),
+      y: cy - r * (Math.cos(phi) * Math.sin(la) - Math.sin(phi) * Math.cos(la) * Math.cos(lo - lam)),
+      depth: cosc
+    };
+  }
+  function drawGlobe(ts){
+    const canvas = document.getElementById("worldcam-globe");
+    const stage = document.getElementById("globe-stage");
+    if(!canvas || !stage) return;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    if(!w || !h) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if(canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)){
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.40;
+    const col = globeColors();
+    const t = ts / 1000;
+    // Halo atmosférico
+    const halo = ctx.createRadialGradient(cx, cy, r * 0.92, cx, cy, r * 1.28);
+    halo.addColorStop(0, "rgba(80,180,255,.20)");
+    halo.addColorStop(0.55, "rgba(120,90,255,.10)");
+    halo.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2); ctx.fill();
+    // Anéis orbitais HUD
+    ctx.save();
+    ctx.translate(cx, cy);
+    [[1.13, -0.42, 0.30, col.accent], [1.22, 0.30, 0.22, col.accent2]].forEach(function(ring, i){
+      ctx.save();
+      ctx.rotate(ring[1] + (globeReducedMotion() ? 0 : t * 0.03 * (i ? -1 : 1)));
+      ctx.scale(1, ring[2]);
+      ctx.strokeStyle = ring[3]; ctx.globalAlpha = 0.35; ctx.lineWidth = 1;
+      ctx.setLineDash([3, 7]);
+      ctx.beginPath(); ctx.arc(0, 0, r * ring[0], 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      const a = t * (i ? -0.5 : 0.7) + i * 2.1;
+      ctx.globalAlpha = 0.9; ctx.fillStyle = ring[3];
+      ctx.beginPath(); ctx.arc(Math.cos(a) * r * ring[0], Math.sin(a) * r * ring[0], 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    });
+    ctx.restore();
+    // Esfera
+    const sphere = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.1, cx, cy, r);
+    sphere.addColorStop(0, "rgba(38,90,160,.55)");
+    sphere.addColorStop(0.6, "rgba(10,28,58,.82)");
+    sphere.addColorStop(1, "rgba(3,8,20,.96)");
+    ctx.fillStyle = sphere;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
+    // Grade lat/lon
+    ctx.strokeStyle = "rgba(110,190,255,.13)"; ctx.lineWidth = 1;
+    for(let lon = -180; lon < 180; lon += 20){
+      ctx.beginPath();
+      let started = false;
+      for(let lat = -84; lat <= 84; lat += 4){
+        const p = globeProject(lon, lat, cx, cy, r);
+        if(!p){ started = false; continue; }
+        if(!started){ ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+    for(let lat = -60; lat <= 80; lat += 20){
+      ctx.beginPath();
+      let started = false;
+      for(let lon = -180; lon <= 180; lon += 4){
+        const p = globeProject(lon, lat, cx, cy, r);
+        if(!p){ started = false; continue; }
+        if(!started){ ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+    // Continentes em pontos luminosos
+    if(globe.landDots){
+      ctx.fillStyle = col.accent;
+      globe.landDots.forEach(function(d){
+        const p = globeProject(d[0], d[1], cx, cy, r);
+        if(!p) return;
+        ctx.globalAlpha = 0.16 + p.depth * 0.55;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 1.15, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+    // Arcos entre cidades conectadas
+    const pts = globeCityPoints().map(function(p){
+      return { city: p, xy: globeProject(p.lon, p.lat, cx, cy, r) };
+    }).filter(function(p){ return !!p.xy; });
+    ctx.lineWidth = 1;
+    for(let i = 0; i < pts.length; i++){
+      for(let j = i + 1; j < pts.length; j++){
+        const a = pts[i].xy, b = pts[j].xy;
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const lift = Math.hypot(b.x - a.x, b.y - a.y) * 0.22;
+        const dx = mx - cx, dy = my - cy, dl = Math.hypot(dx, dy) || 1;
+        ctx.strokeStyle = col.accent2; ctx.globalAlpha = 0.16;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(mx + dx / dl * lift, my + dy / dl * lift, b.x, b.y);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    // Borda do planeta
+    ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.75; ctx.lineWidth = 1.4;
+    ctx.shadowColor = col.accent; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    // Pontos das cidades (pulsantes, com rótulo)
+    globe._points = pts;
+    pts.forEach(function(p, idx){
+      const selected = worldCamSelected && p.city.cams.some(function(c){ return c.key === worldCamSelected; });
+      const pulse = globeReducedMotion() ? 0 : (Math.sin(t * 2.4 + idx * 1.3) + 1) / 2;
+      ctx.strokeStyle = selected ? "#ffffff" : col.accent;
+      ctx.globalAlpha = 0.35 + pulse * 0.4; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, 7 + pulse * 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = selected ? "#ffffff" : col.accent;
+      ctx.shadowColor = col.accent; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, selected ? 4.4 : 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.font = "600 10px " + getComputedStyle(document.documentElement).getPropertyValue("--sans");
+      ctx.fillStyle = "rgba(230,245,255,.92)";
+      ctx.textAlign = "center";
+      ctx.fillText(p.city.city.replace(/\s*\(.*\)/, ""), p.xy.x, p.xy.y - 13);
+    });
+  }
+  function globeTick(ts){
+    globe.raf = null;
+    if(!camerasOpen) return;
+    if(document.hidden || lockVisible){ globe.raf = requestAnimationFrame(globeTick); return; }
+    const dt = Math.min(0.05, globe.lastTs ? (ts - globe.lastTs) / 1000 : 0.016);
+    globe.lastTs = ts;
+    if(globe.fly){
+      const f = globe.fly;
+      const k = Math.min(1, (ts - f.start) / f.dur);
+      const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      globe.lambda = f.fromL + f.dL * e;
+      globe.phi = f.fromP + (f.toP - f.fromP) * e;
+      if(k >= 1){ globe.fly = null; globe.resumeAt = ts + 3500; }
+    } else if(!globe.dragging && !globeReducedMotion() && ts > globe.resumeAt){
+      globe.lambda -= dt * 3.2; // rotação lenta do planeta
+    }
+    drawGlobe(ts);
+    globe.raf = requestAnimationFrame(globeTick);
+  }
+  function startGlobe(){
+    loadGlobeData();
+    if(!globe.raf){ globe.lastTs = 0; globe.raf = requestAnimationFrame(globeTick); }
+  }
+  function stopGlobe(){
+    if(globe.raf){ cancelAnimationFrame(globe.raf); globe.raf = null; }
+    globe.fly = null; globe.dragging = false;
+  }
+  function flyGlobeTo(lat, lon){
+    const targetL = lon, targetP = Math.max(-55, Math.min(65, lat));
+    let dL = ((targetL - globe.lambda + 540) % 360) - 180;
+    if(globeReducedMotion()){
+      globe.lambda = targetL; globe.phi = targetP; globe.fly = null;
+      return;
+    }
+    globe.fly = {
+      start: performance.now(), dur: 1500,
+      fromL: globe.lambda, dL: dL, fromP: globe.phi, toP: targetP
+    };
+  }
+  function initGlobeUI(){
+    const canvas = document.getElementById("worldcam-globe");
+    if(!canvas || canvas._globeBound) return;
+    canvas._globeBound = true;
+    canvas.style.touchAction = "none";
+    canvas.addEventListener("pointerdown", function(ev){
+      globe.dragging = true; globe.moved = 0;
+      globe.lastX = ev.clientX; globe.lastY = ev.clientY;
+      globe.fly = null;
+      try{ canvas.setPointerCapture(ev.pointerId); }catch(e){}
+    });
+    canvas.addEventListener("pointermove", function(ev){
+      if(!globe.dragging) return;
+      const dx = ev.clientX - globe.lastX, dy = ev.clientY - globe.lastY;
+      globe.lastX = ev.clientX; globe.lastY = ev.clientY;
+      globe.moved += Math.abs(dx) + Math.abs(dy);
+      globe.lambda -= dx * 0.28;
+      globe.phi = Math.max(-65, Math.min(75, globe.phi + dy * 0.22));
+    });
+    function endDrag(ev){
+      if(!globe.dragging) return;
+      globe.dragging = false;
+      globe.resumeAt = performance.now() + 2500;
+      if(globe.moved < 7 && globe._points){
+        const rect = canvas.getBoundingClientRect();
+        const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+        let best = null, bestD = 34;
+        globe._points.forEach(function(p){
+          const d = Math.hypot(p.xy.x - x, p.xy.y - y);
+          if(d < bestD){ bestD = d; best = p.city; }
+        });
+        if(best){
+          // Toque repetido na mesma cidade alterna entre as câmeras dela.
+          const idx = best.cams.findIndex(function(c){ return c.key === worldCamSelected; });
+          const next = best.cams[(idx + 1) % best.cams.length];
+          selectWorldCamera(next.key, true);
+        }
+      }
+    }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", function(){ globe.dragging = false; });
   }
   function renderWorldCamList(filter){
     const list = document.getElementById("worldcam-list");
@@ -1688,9 +1924,9 @@
     if(un) un.style.display = "none";
     refreshWorldCamViewer();
     renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
-    if(fly && worldCamMap){
-      try{ worldCamMap.flyTo([cam.lat, cam.lon], Math.max(worldCamMap.getZoom(), 11), { duration: 1.1 }); }catch(e){}
-    }
+    if(fly) flyGlobeTo(cam.lat, cam.lon);
+    const place = document.getElementById("globe-place");
+    if(place) place.textContent = cam.city + " · " + cam.country + " · " + cam.source;
     if(viewer) viewer.scrollIntoView({ behavior: "smooth", block: "nearest" });
     return cam;
   }
@@ -1726,7 +1962,8 @@
   }
   function refreshCameraImages(){
     if(!camerasOpen || document.hidden || lockVisible) return;
-    TRAFFIC_CAMERAS.forEach(function(cam){
+    const cet = document.getElementById("cet-details");
+    if(cet && cet.open) TRAFFIC_CAMERAS.forEach(function(cam){
       const img = document.getElementById("camera-img-" + cam.id);
       if(img) img.src = cameraImgUrl(cam.id);
     });
@@ -1780,10 +2017,12 @@
       toggle.classList.toggle("open", camerasOpen);
     }
     if(camerasTimer){ clearInterval(camerasTimer); camerasTimer = null; }
+    if(!camerasOpen) stopGlobe();
     if(camerasOpen){
       renderCameras();
       renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
-      initWorldCamMap();
+      initGlobeUI();
+      startGlobe();
       refreshCameraImages();
       camerasTimer = setInterval(refreshCameraImages, 30000);
     }
@@ -1820,6 +2059,8 @@
     document.addEventListener("keydown", function(ev){
       if(ev.key === "Escape" && cameraModalId) closeCameraModal();
     });
+    const cet = document.getElementById("cet-details");
+    if(cet) cet.addEventListener("toggle", function(){ if(cet.open) refreshCameraImages(); });
     const search = document.getElementById("worldcam-search");
     if(search) search.addEventListener("input", function(){ renderWorldCamList(search.value); });
     const viewerClose = document.getElementById("worldcam-viewer-close");
@@ -1877,12 +2118,12 @@
       } else {
         msg = capAddress() + ", ainda não tenho câmera desse lugar no mapa. "
           + "Os lugares que tenho são: " + worldCamCitiesText() + ". "
-          + "É só tocar num ponto do mapa ou pedir, por exemplo, câmera de Londres.";
+          + "É só tocar num ponto do globo ou pedir, por exemplo, câmera de Londres.";
       }
     } else {
-      msg = capAddress() + ", abri o mapa de câmeras. São " + WORLD_CAMERAS.length
+      msg = capAddress() + ", abri o globo de câmeras. São " + WORLD_CAMERAS.length
         + " câmeras públicas em " + worldCamCitiesText() + ". "
-        + "Toque num ponto do mapa ou num lugar da lista para ver a câmera, ou peça por voz, por exemplo: câmera de Nova York.";
+        + "Toque num ponto do globo ou num lugar da lista para ver a câmera, ou peça por voz, por exemplo: câmera de Nova York.";
     }
     sessionMessages.push({ role: "user", content: text });
     sessionMessages.push({ role: "assistant", content: msg });

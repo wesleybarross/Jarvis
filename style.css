@@ -796,33 +796,62 @@
     .cameras-chevron{transition:none;}
     .camera-item{transition:none;}
   }
-  /* Mapa mundial de câmeras (v3.4) */
-  .worldcam-search-row{margin-top:14px;}
+  /* Globo de câmeras (v3.5): planeta HUD girando, área organizada */
+  .globe-stage{
+    position:relative; height:380px; margin-top:16px; border:1px solid var(--panel-border);
+    border-radius:16px; overflow:hidden; cursor:grab;
+    background:
+      radial-gradient(1px 1px at 12% 22%, rgba(255,255,255,.8), transparent 60%),
+      radial-gradient(1px 1px at 82% 16%, rgba(255,255,255,.6), transparent 60%),
+      radial-gradient(1.5px 1.5px at 68% 78%, rgba(255,255,255,.55), transparent 60%),
+      radial-gradient(1px 1px at 28% 84%, rgba(255,255,255,.5), transparent 60%),
+      radial-gradient(ellipse at 50% 42%, rgba(24,64,120,.35), rgba(3,7,16,.92) 72%);
+  }
+  .globe-stage:active{cursor:grabbing;}
+  #worldcam-globe{position:absolute; inset:0; width:100%; height:100%; display:block;}
+  .globe-hud{
+    position:absolute; left:0; right:0; display:flex; align-items:center; justify-content:center; gap:7px;
+    font-family:var(--mono); font-size:.64rem; letter-spacing:.22em; color:var(--dim);
+    pointer-events:none; text-align:center; padding:0 14px;
+  }
+  .globe-hud-top{top:12px; color:var(--accent);}
+  .globe-hud-bottom{bottom:12px; letter-spacing:.08em; font-size:.68rem;}
+  .globe-dot-live{
+    width:7px; height:7px; border-radius:50%; background:#35e0a1; flex:none;
+    box-shadow:0 0 9px #35e0a1; animation:globeBlink 1.8s ease-in-out infinite;
+  }
+  @keyframes globeBlink{0%,100%{opacity:1;}50%{opacity:.3;}}
+  .globe-note{margin-top:9px; font-size:.68rem; color:var(--dim); font-family:var(--mono); letter-spacing:.03em; text-align:center;}
+  .worldcam-search-row{margin-top:16px;}
   .worldcam-search-row input{
     width:100%; box-sizing:border-box; background:rgba(8,16,28,.55);
     border:1px solid var(--panel-border); border-radius:10px; color:var(--text);
     padding:10px 12px; font-family:var(--sans); font-size:.9rem;
   }
-  .worldcam-map{
-    height:340px; margin-top:12px; border:1px solid var(--panel-border);
-    border-radius:12px; overflow:hidden; background:rgba(8,16,28,.7); z-index:0;
-  }
-  .worldcam-map .leaflet-container{background:#05070d; font-family:var(--sans);}
-  .worldcam-pin{
-    width:14px; height:14px; border-radius:50%; background:var(--accent);
-    border:2px solid #eaf6ff; box-shadow:0 0 10px var(--accent); cursor:pointer;
-  }
   .worldcam-list{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px;}
   .worldcam-chip{
     background:rgba(8,16,28,.5); border:1px solid var(--panel-border); color:var(--text);
     border-radius:999px; padding:7px 12px; font-size:.8rem; cursor:pointer; font-family:var(--sans);
+    transition:border-color .2s ease, color .2s ease;
   }
   .worldcam-chip:hover,.worldcam-chip.active{border-color:var(--accent); color:var(--accent);}
-  .worldcam-viewer{margin-top:14px; border:1px solid var(--panel-border); border-radius:12px; padding:10px; background:rgba(8,16,28,.45);}
-  .worldcam-viewer-head{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; font-size:.9rem; margin-bottom:8px;}
-  .worldcam-imgwrap{aspect-ratio:16/10;}
-  .worldcam-subtitle{margin-top:20px; font-size:.95rem;}
-  @media (max-width:640px){ .worldcam-map{height:300px;} }
+  .worldcam-viewer{margin-top:16px; border:1px solid var(--panel-border); border-radius:14px; padding:12px; background:rgba(8,16,28,.45);}
+  .worldcam-viewer-head{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; font-size:.9rem; margin-bottom:9px;}
+  .worldcam-imgwrap{aspect-ratio:16/10; border-radius:10px;}
+  .worldcam-viewer .camera-meta{margin-top:8px;}
+  .cet-details{margin-top:20px; border-top:1px solid var(--panel-border); padding-top:14px;}
+  .cet-details summary{
+    cursor:pointer; font-weight:700; letter-spacing:.04em; font-size:.95rem; color:var(--text);
+    list-style:none; display:flex; align-items:center; gap:8px;
+  }
+  .cet-details summary::-webkit-details-marker{display:none;}
+  .cet-details summary::after{content:"▾"; color:var(--accent); margin-left:auto; transition:transform .25s ease;}
+  .cet-details[open] summary::after{transform:rotate(180deg);}
+  @media (max-width:640px){ .globe-stage{height:330px;} }
+  @media (prefers-reduced-motion: reduce){
+    .globe-dot-live{animation:none;}
+    .worldcam-chip,.cet-details summary::after{transition:none;}
+  }
 
   /* ============ v3.2: ROTINAS, MODO CARRO, TIMERS, LISTA, HISTÓRICO ============ */
   .car-row{display:flex; justify-content:center; margin-top:10px;}
