@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.3"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.4"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1572,6 +1572,148 @@
     { id: 222, name: "Rua Hélio Pellegrino x Rua Diogo Jácome" },
     { id: 180, name: "Rua da Consolação x Rua Caio Prado" }
   ];
+  /* Mapa mundial de câmeras (v3.4): conjunto curado de câmeras públicas
+     oficiais verificadas em 11/12/2026 (catálogos abertos, sem chave):
+     CET-SP (São Paulo), TfL JamCams (Londres), NYC DOT (Nova York),
+     Caltrans (Los Angeles), DriveBC (Colúmbia Britânica/Canadá),
+     NZ Transport Agency (Auckland) e Ajuntament de Terrassa (Espanha).
+     Não é "todas as câmeras do mundo": é uma seleção confiável por
+     continente. Imagem que falhar vira "indisponível". */
+  const WORLD_CAMERAS = [
+    { key:"sp-faria-lima-jeronimo", name:"Av. Brig. Faria Lima x Rua Jerônimo da Veiga", city:"São Paulo", country:"Brasil", lat:-23.585, lon:-46.684, img:"https://cameras.cetsp.com.br/Cams/200/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","faria lima"] },
+    { key:"sp-faria-lima-jk", name:"Av. Brig. Faria Lima x Av. Pres. Juscelino Kubitschek", city:"São Paulo", country:"Brasil", lat:-23.588, lon:-46.689, img:"https://cameras.cetsp.com.br/Cams/31/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil"] },
+    { key:"sp-cidade-jardim", name:"Av. Cidade Jardim x Av. Nove de Julho", city:"São Paulo", country:"Brasil", lat:-23.574, lon:-46.678, img:"https://cameras.cetsp.com.br/Cams/220/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil"] },
+    { key:"sp-ibirapuera", name:"Av. Ibirapuera x Rua Ipê", city:"São Paulo", country:"Brasil", lat:-23.588, lon:-46.660, img:"https://cameras.cetsp.com.br/Cams/224/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","ibirapuera"] },
+    { key:"sp-consolacao", name:"Rua da Consolação x Rua Caio Prado", city:"São Paulo", country:"Brasil", lat:-23.556, lon:-46.658, img:"https://cameras.cetsp.com.br/Cams/180/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","consolacao"] },
+    { key:"london-piccadilly", name:"Piccadilly Circus", city:"Londres", country:"Reino Unido", lat:51.5096, lon:-0.13484, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.07450.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra","reino unido","piccadilly"] },
+    { key:"london-oxford", name:"Oxford St / Orchard St", city:"Londres", country:"Reino Unido", lat:51.514, lon:-0.15409, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.08858.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra","oxford"] },
+    { key:"london-victoria", name:"Victoria St / Bressenden Place", city:"Londres", country:"Reino Unido", lat:51.4966, lon:-0.14156, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.06507.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra","victoria"] },
+    { key:"london-cromwell", name:"Cromwell Rd / Earls Court Rd", city:"Londres", country:"Reino Unido", lat:51.4946, lon:-0.1957, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.06600.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra"] },
+    { key:"terrassa-centro", name:"Plaça del Doctor Robert (centro)", city:"Terrassa (Barcelona)", country:"Espanha", lat:41.557, lon:2.007, img:"https://emap.terrassa.cat/it_terrassa/cam01.jpeg", source:"Ajuntament de Terrassa", aliases:["barcelona","espanha","terrassa","catalunha"] },
+    { key:"nyc-broadway-45", name:"Broadway @ 45 St (Times Square)", city:"Nova York", country:"Estados Unidos", lat:40.757953, lon:-73.98549, img:"https://webcams.nyctmc.org/api/cameras/053e8995-f8cb-4d02-a659-70ac7c7da5db/image", source:"NYC DOT", aliases:["nova york","new york","nyc","estados unidos","eua","times square","manhattan"] },
+    { key:"nyc-central-park", name:"Central Park West @ 65 St", city:"Nova York", country:"Estados Unidos", lat:40.771797, lon:-73.979217, img:"https://webcams.nyctmc.org/api/cameras/4f8c2e84-c15a-4474-91fb-7e14554d4c4e/image", source:"NYC DOT", aliases:["nova york","new york","nyc","central park","manhattan"] },
+    { key:"nyc-fulton", name:"West St and Fulton St", city:"Nova York", country:"Estados Unidos", lat:40.71303, lon:-74.014039, img:"https://webcams.nyctmc.org/api/cameras/5c4582a7-6492-41ac-9bac-fa872878117b/image", source:"NYC DOT", aliases:["nova york","new york","nyc","manhattan"] },
+    { key:"nyc-brooklyn", name:"Navy St @ Park Ave & Tillary St", city:"Nova York", country:"Estados Unidos", lat:40.696729, lon:-73.980375, img:"https://webcams.nyctmc.org/api/cameras/f25384ea-9cb3-4202-b271-358e3cc67701/image", source:"NYC DOT", aliases:["nova york","new york","nyc","brooklyn"] },
+    { key:"la-i110", name:"I-110 Avenue 26 Off Ramp", city:"Los Angeles", country:"Estados Unidos", lat:34.0837, lon:-118.2215, img:"https://cwwp2.dot.ca.gov/data/d7/cctv/image/i110196avenue26offramp/i110196avenue26offramp.jpg", source:"Caltrans", aliases:["los angeles","california","estados unidos","eua"] },
+    { key:"la-i5-slauson", name:"I-5 Slauson Ave", city:"Los Angeles", country:"Estados Unidos", lat:33.97857, lon:-118.12791, img:"https://cwwp2.dot.ca.gov/data/d7/cctv/image/i52slausonave/i52slausonave.jpg", source:"Caltrans", aliases:["los angeles","california","estados unidos","eua"] },
+    { key:"bc-langley", name:"Highway 1 at 200 Street", city:"Langley (Vancouver)", country:"Canadá", lat:49.164026, lon:-122.668847, img:"https://www.drivebc.ca/images/1127.jpg", source:"DriveBC", aliases:["vancouver","canada","langley","columbia britanica"] },
+    { key:"bc-maple-ridge", name:"Haney Bypass (Highway 7)", city:"Maple Ridge (Vancouver)", country:"Canadá", lat:49.211874, lon:-122.602518, img:"https://www.drivebc.ca/images/998.jpg", source:"DriveBC", aliases:["vancouver","canada","maple ridge"] },
+    { key:"auckland-may-rd", name:"SH20 May Rd Overbridge", city:"Auckland", country:"Nova Zelândia", lat:-36.90943, lon:174.73442, img:"https://trafficnz.info/camera/653.jpg", source:"NZ Transport Agency", aliases:["auckland","nova zelandia","new zealand"] },
+    { key:"auckland-carrington", name:"SH16 Carrington Rd Overbridge", city:"Auckland", country:"Nova Zelândia", lat:-36.87173, lon:174.71018, img:"https://trafficnz.info/camera/654.jpg", source:"NZ Transport Agency", aliases:["auckland","nova zelandia","new zealand"] },
+    { key:"auckland-greville", name:"SH1 Greville Rd", city:"Auckland", country:"Nova Zelândia", lat:-36.735, lon:174.717, img:"https://trafficnz.info/camera/10.jpg", source:"NZ Transport Agency", aliases:["auckland","nova zelandia","new zealand"] }
+  ];
+  let worldCamMap = null;
+  let worldCamSelected = null;
+  let leafletLoading = null;
+
+  function worldCamImgUrl(cam){
+    return cam.img + (cam.img.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
+  }
+  function loadLeaflet(){
+    if(window.L) return Promise.resolve(window.L);
+    if(leafletLoading) return leafletLoading;
+    leafletLoading = new Promise(function(resolve, reject){
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+      document.head.appendChild(css);
+      const js = document.createElement("script");
+      js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+      js.onload = function(){ resolve(window.L); };
+      js.onerror = function(){ leafletLoading = null; reject(new Error("leaflet")); };
+      document.head.appendChild(js);
+    });
+    return leafletLoading;
+  }
+  function initWorldCamMap(){
+    const el = document.getElementById("worldcam-map");
+    if(!el) return;
+    if(worldCamMap){
+      setTimeout(function(){ try{ worldCamMap.invalidateSize(); }catch(e){} }, 60);
+      return;
+    }
+    loadLeaflet().then(function(L){
+      if(worldCamMap || !camerasOpen) return;
+      worldCamMap = L.map(el, { worldCopyJump: true, scrollWheelZoom: true }).setView([20, 0], 2);
+      L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+        attribution: "&copy; OpenStreetMap contributors &copy; CARTO",
+        subdomains: "abcd", maxZoom: 19
+      }).addTo(worldCamMap);
+      WORLD_CAMERAS.forEach(function(cam){
+        const icon = L.divIcon({ className: "", html: '<div class="worldcam-pin" title="' + esc(cam.city) + '"></div>', iconSize: [14, 14], iconAnchor: [7, 7] });
+        L.marker([cam.lat, cam.lon], { icon: icon, title: cam.city + " — " + cam.name })
+          .addTo(worldCamMap)
+          .on("click", function(){ selectWorldCamera(cam.key, true); });
+      });
+      setTimeout(function(){ try{ worldCamMap.invalidateSize(); }catch(e){} }, 80);
+    }).catch(function(){
+      const note = document.getElementById("worldcam-map-note");
+      if(note) note.textContent = "Não consegui carregar o mapa agora — escolha o local na lista abaixo.";
+      el.style.display = "none";
+    });
+  }
+  function renderWorldCamList(filter){
+    const list = document.getElementById("worldcam-list");
+    if(!list) return;
+    const q = normalize(filter || "");
+    const items = WORLD_CAMERAS.filter(function(cam){
+      if(!q) return true;
+      return normalize(cam.city + " " + cam.country + " " + cam.name + " " + cam.aliases.join(" ")).indexOf(q) !== -1;
+    });
+    list.innerHTML = items.length ? items.map(function(cam){
+      return '<button type="button" class="worldcam-chip' + (worldCamSelected === cam.key ? " active" : "") + '" data-worldcam="' + cam.key + '">'
+        + esc(cam.city) + " · " + esc(cam.name) + "</button>";
+    }).join("") : '<span class="camera-meta">Nenhuma câmera desse lugar no conjunto atual.</span>';
+    list.querySelectorAll("[data-worldcam]").forEach(function(el){
+      el.addEventListener("click", function(){ selectWorldCamera(el.getAttribute("data-worldcam"), true); });
+    });
+  }
+  function refreshWorldCamViewer(){
+    if(!worldCamSelected) return;
+    const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
+    const img = document.getElementById("worldcam-viewer-img");
+    if(cam && img) img.src = worldCamImgUrl(cam);
+  }
+  function selectWorldCamera(key, fly){
+    const cam = WORLD_CAMERAS.find(function(c){ return c.key === key; });
+    if(!cam) return null;
+    worldCamSelected = key;
+    const viewer = document.getElementById("worldcam-viewer");
+    const title = document.getElementById("worldcam-viewer-title");
+    const meta = document.getElementById("worldcam-viewer-meta");
+    const un = document.getElementById("worldcam-viewer-unavailable");
+    if(viewer) viewer.style.display = "block";
+    if(title) title.textContent = "📷 " + cam.name + " — " + cam.city + ", " + cam.country;
+    if(meta) meta.textContent = cam.source + " · carregando…";
+    if(un) un.style.display = "none";
+    refreshWorldCamViewer();
+    renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
+    if(fly && worldCamMap){
+      try{ worldCamMap.flyTo([cam.lat, cam.lon], Math.max(worldCamMap.getZoom(), 11), { duration: 1.1 }); }catch(e){}
+    }
+    if(viewer) viewer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return cam;
+  }
+  function closeWorldCamViewer(){
+    worldCamSelected = null;
+    const viewer = document.getElementById("worldcam-viewer");
+    if(viewer) viewer.style.display = "none";
+    renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
+  }
+  function findWorldCameraByPlace(place){
+    const q = normalize(place || "").trim();
+    if(!q) return null;
+    return WORLD_CAMERAS.find(function(cam){
+      return cam.aliases.some(function(a){ return q.indexOf(a) !== -1 || a.indexOf(q) !== -1; })
+        || normalize(cam.city).indexOf(q) !== -1
+        || normalize(cam.country).indexOf(q) !== -1;
+    }) || null;
+  }
+  function worldCamCitiesText(){
+    const seen = [];
+    WORLD_CAMERAS.forEach(function(c){ if(seen.indexOf(c.city) === -1) seen.push(c.city); });
+    return seen.join(", ");
+  }
   let camerasOpen = false;
   let camerasTimer = null;
   let cameraModalId = null;
@@ -1592,6 +1734,7 @@
       const big = document.getElementById("camera-modal-img");
       if(big) big.src = cameraImgUrl(cameraModalId);
     }
+    refreshWorldCamViewer();
   }
   function renderCameras(){
     const grid = document.getElementById("cameras-grid");
@@ -1639,6 +1782,8 @@
     if(camerasTimer){ clearInterval(camerasTimer); camerasTimer = null; }
     if(camerasOpen){
       renderCameras();
+      renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
+      initWorldCamMap();
       refreshCameraImages();
       camerasTimer = setInterval(refreshCameraImages, 30000);
     }
@@ -1675,6 +1820,29 @@
     document.addEventListener("keydown", function(ev){
       if(ev.key === "Escape" && cameraModalId) closeCameraModal();
     });
+    const search = document.getElementById("worldcam-search");
+    if(search) search.addEventListener("input", function(){ renderWorldCamList(search.value); });
+    const viewerClose = document.getElementById("worldcam-viewer-close");
+    if(viewerClose) viewerClose.addEventListener("click", closeWorldCamViewer);
+    const viewerImg = document.getElementById("worldcam-viewer-img");
+    if(viewerImg){
+      viewerImg.addEventListener("load", function(){
+        const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
+        const meta = document.getElementById("worldcam-viewer-meta");
+        const un = document.getElementById("worldcam-viewer-unavailable");
+        if(un) un.style.display = "none";
+        viewerImg.style.visibility = "visible";
+        if(cam && meta) meta.textContent = cam.source + " · imagem buscada às " + cameraTimeText() + " · atualiza a cada 30 segundos";
+      });
+      viewerImg.addEventListener("error", function(){
+        const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
+        const meta = document.getElementById("worldcam-viewer-meta");
+        const un = document.getElementById("worldcam-viewer-unavailable");
+        viewerImg.style.visibility = "hidden";
+        if(un) un.style.display = "flex";
+        if(cam && meta) meta.textContent = cam.source + " · sem imagem às " + cameraTimeText();
+      });
+    }
     const big = document.getElementById("camera-modal-img");
     if(big){
       big.addEventListener("load", function(){
@@ -1687,17 +1855,35 @@
       });
     }
   }
-  // "Câmeras de trânsito" / "câmeras do Detran": abre a área própria e
-  // fala o que está mostrando, sem inventar condição da via.
+  // Mapa mundial de câmeras: "mapa de câmeras" / "câmeras do mundo"
+  // abre a área; "câmera de <cidade>" abre direto aquela câmera.
+  // "Câmeras de trânsito" / "câmeras do Detran" continuam abrindo a
+  // mesma área (São Paulo/CET-SP fica nela). Sem inventar condição da via.
   function handleCamerasCommand(text){
     const norm = normalize(text);
     if(norm.indexOf("camera") === -1 && norm.indexOf("detran") === -1) return false;
     setCamerasOpen(true);
     scrollToPanel("cameras-panel");
-    const msg = capAddress() + ", abri as câmeras de trânsito. São imagens públicas da CET-SP nas vias da capital: "
-      + TRAFFIC_CAMERAS.map(function(c){ return c.name; }).join("; ")
-      + ". Elas atualizam a cada 30 segundos aqui na tela, e tocando numa câmera você amplia. "
-      + "As câmeras das rodovias estaduais ficam no link do DER-SP, logo abaixo das imagens.";
+    let msg = null;
+    const placeMatch = norm.match(/cameras? (?:de|do|da|em) (.+)$/);
+    const generic = norm.indexOf("mapa") !== -1 || norm.indexOf("mundo") !== -1
+      || norm.indexOf("transito") !== -1 || norm.indexOf("detran") !== -1 || !placeMatch;
+    if(placeMatch && !generic){
+      const cam = findWorldCameraByPlace(placeMatch[1]);
+      if(cam){
+        selectWorldCamera(cam.key, true);
+        msg = capAddress() + ", abri a câmera de " + cam.name + ", em " + cam.city + ", " + cam.country
+          + ". É imagem pública da fonte " + cam.source + ", atualizada a cada 30 segundos aqui na tela.";
+      } else {
+        msg = capAddress() + ", ainda não tenho câmera desse lugar no mapa. "
+          + "Os lugares que tenho são: " + worldCamCitiesText() + ". "
+          + "É só tocar num ponto do mapa ou pedir, por exemplo, câmera de Londres.";
+      }
+    } else {
+      msg = capAddress() + ", abri o mapa de câmeras. São " + WORLD_CAMERAS.length
+        + " câmeras públicas em " + worldCamCitiesText() + ". "
+        + "Toque num ponto do mapa ou num lugar da lista para ver a câmera, ou peça por voz, por exemplo: câmera de Nova York.";
+    }
     sessionMessages.push({ role: "user", content: text });
     sessionMessages.push({ role: "assistant", content: msg });
     setBusy(true);
@@ -1939,7 +2125,7 @@
     list.push({ label: greeting, cmd: greeting });
     // Comandos locais: funcionam mesmo sem chave
     list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
-    list.push({ label: "Câmeras de trânsito", cmd: "Câmeras de trânsito" });
+    list.push({ label: "Mapa de câmeras", cmd: "Mapa de câmeras" });
     list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
     list.push({ label: "Minhas tarefas", cmd: "Minhas tarefas" });
     list.push({ label: "O que você está pensando", cmd: "O que você está pensando" });

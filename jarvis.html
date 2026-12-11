@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.3 · REBUILD</div>
+    <div class="boot-version">v3.4 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -243,16 +243,34 @@
 
     <div id="auto-toast" role="status"></div>
 
-    <!-- ===== CÂMERAS DE TRÂNSITO (área própria, recolhida) ===== -->
+    <!-- ===== MAPA MUNDIAL DE CÂMERAS (área própria, recolhida) ===== -->
     <div class="brain-panel cameras-panel" id="cameras-panel">
       <button type="button" class="cameras-toggle" id="cameras-toggle" aria-expanded="false" aria-controls="cameras-body">
         <span>
-          <span class="brain-title">📷 CÂMERAS DE TRÂNSITO</span>
-          <span class="brain-sub">imagens públicas da CET-SP nas vias da capital — toque para abrir ou diga "câmeras de trânsito"</span>
+          <span class="brain-title">🌍 MAPA DE CÂMERAS</span>
+          <span class="brain-sub">câmeras públicas pelo mundo — toque para abrir, escolha o local no mapa ou diga "mapa de câmeras"</span>
         </span>
         <span class="cameras-chevron" aria-hidden="true">▾</span>
       </button>
       <div id="cameras-body" style="display:none">
+        <div class="worldcam-search-row">
+          <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país (ex.: Londres, Nova York, Auckland)" maxlength="60">
+        </div>
+        <div id="worldcam-map" class="worldcam-map" aria-label="Mapa mundial de câmeras"></div>
+        <div id="worldcam-map-note" class="traffic-note">Mapa: © OpenStreetMap · © CARTO. Toque num ponto para ver a câmera daquele lugar.</div>
+        <div id="worldcam-list" class="worldcam-list"></div>
+        <div id="worldcam-viewer" class="worldcam-viewer" style="display:none">
+          <div class="worldcam-viewer-head">
+            <span id="worldcam-viewer-title"></span>
+            <button type="button" id="worldcam-viewer-close" class="icon-btn" title="Fechar câmera">✕</button>
+          </div>
+          <div class="camera-imgwrap worldcam-imgwrap">
+            <img id="worldcam-viewer-img" alt="Imagem da câmera selecionada">
+            <span class="camera-unavailable" id="worldcam-viewer-unavailable" style="display:none">Imagem indisponível agora</span>
+          </div>
+          <div id="worldcam-viewer-meta" class="camera-meta"></div>
+        </div>
+        <div class="brain-title worldcam-subtitle">📷 CÂMERAS DE SÃO PAULO (CET-SP)</div>
         <div id="cameras-grid" class="cameras-grid"></div>
         <div class="cameras-links">
           <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Câmeras CET-SP (capital)</a>
@@ -577,6 +595,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.3"></script>
+<script src="app.js?v=3.4"></script>
 </body>
 </html>

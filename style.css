@@ -796,6 +796,33 @@
     .cameras-chevron{transition:none;}
     .camera-item{transition:none;}
   }
+  /* Mapa mundial de câmeras (v3.4) */
+  .worldcam-search-row{margin-top:14px;}
+  .worldcam-search-row input{
+    width:100%; box-sizing:border-box; background:rgba(8,16,28,.55);
+    border:1px solid var(--panel-border); border-radius:10px; color:var(--text);
+    padding:10px 12px; font-family:var(--sans); font-size:.9rem;
+  }
+  .worldcam-map{
+    height:340px; margin-top:12px; border:1px solid var(--panel-border);
+    border-radius:12px; overflow:hidden; background:rgba(8,16,28,.7); z-index:0;
+  }
+  .worldcam-map .leaflet-container{background:#05070d; font-family:var(--sans);}
+  .worldcam-pin{
+    width:14px; height:14px; border-radius:50%; background:var(--accent);
+    border:2px solid #eaf6ff; box-shadow:0 0 10px var(--accent); cursor:pointer;
+  }
+  .worldcam-list{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px;}
+  .worldcam-chip{
+    background:rgba(8,16,28,.5); border:1px solid var(--panel-border); color:var(--text);
+    border-radius:999px; padding:7px 12px; font-size:.8rem; cursor:pointer; font-family:var(--sans);
+  }
+  .worldcam-chip:hover,.worldcam-chip.active{border-color:var(--accent); color:var(--accent);}
+  .worldcam-viewer{margin-top:14px; border:1px solid var(--panel-border); border-radius:12px; padding:10px; background:rgba(8,16,28,.45);}
+  .worldcam-viewer-head{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; font-size:.9rem; margin-bottom:8px;}
+  .worldcam-imgwrap{aspect-ratio:16/10;}
+  .worldcam-subtitle{margin-top:20px; font-size:.95rem;}
+  @media (max-width:640px){ .worldcam-map{height:300px;} }
 
   /* ============ v3.2: ROTINAS, MODO CARRO, TIMERS, LISTA, HISTÓRICO ============ */
   .car-row{display:flex; justify-content:center; margin-top:10px;}
