@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.3"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.4"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -216,6 +216,7 @@
   const AGENTS_LS_KEY = "jarvis_agents_tasks";
   let agentsState = loadAgentsState();
   let agentsSaveTimer = null;
+  let agentRunState = {}; // tarefas executando de verdade agora (id -> token), só nesta sessão
 
   function agentLabel(id){
     const a = AGENTS.find(function(x){ return x.id === id; });
@@ -235,7 +236,10 @@
       const raw = localStorage.getItem(AGENTS_LS_KEY);
       if(raw){
         const p = JSON.parse(raw);
-        if(p && Array.isArray(p.tasks)) return { seeded: !!p.seeded, tasks: p.tasks, deleted: Array.isArray(p.deleted) ? p.deleted : [] };
+        if(p && Array.isArray(p.tasks)){
+          p.tasks.forEach(function(t){ if(t) delete t.progress; }); // progresso é só da sessão
+          return { seeded: !!p.seeded, tasks: p.tasks, deleted: Array.isArray(p.deleted) ? p.deleted : [] };
+        }
       }
     }catch(e){}
     // Primeira vez neste aparelho: semeia com as tarefas reais de hoje.
@@ -253,7 +257,7 @@
       try{
         db.collection("jarvis_notes").doc(AGENTS_DOC_ID).set({
           seeded: agentsState.seeded,
-          tasks: agentsState.tasks,
+          tasks: agentsState.tasks.map(function(t){ const c = Object.assign({}, t); delete c.progress; return c; }),
           deleted: agentsState.deleted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: true }).catch(function(){});
@@ -275,6 +279,7 @@
           if(!t || !t.id || deleted[t.id]) return;
           if(!byId[t.id] || (t.updatedAt || 0) >= (byId[t.id].updatedAt || 0)) byId[t.id] = t;
         });
+        Object.keys(byId).forEach(function(id){ delete byId[id].progress; });
         agentsState = {
           seeded: agentsState.seeded || !!d.seeded,
           tasks: Object.keys(byId).map(function(id){ return byId[id]; }),
@@ -301,13 +306,18 @@
   function moveAgentTask(id, status){
     const t = agentsState.tasks.find(function(x){ return x.id === id; });
     if(!t) return null;
+    if(status !== "executando") cancelAgentRun(id);
     t.status = status;
     t.updatedAt = Date.now();
     persistAgents();
     renderAgents();
+    // Mover para "Executando" (na tela ou por voz) põe o agente para
+    // trabalhar de verdade na tarefa (ver módulo de autonomia).
+    if(status === "executando") runAgentTask(t);
     return t;
   }
   function deleteAgentTask(id){
+    cancelAgentRun(id);
     agentsState.tasks = agentsState.tasks.filter(function(x){ return x.id !== id; });
     if(agentsState.deleted.indexOf(id) === -1) agentsState.deleted.push(id);
     persistAgents();
@@ -366,8 +376,14 @@
         if(col.id === "executando") actions += '<button class="agent-act" data-act="resolvido" data-id="' + esc(t.id) + '">Resolver</button><button class="agent-act" data-act="fila" data-id="' + esc(t.id) + '">Voltar</button>';
         if(col.id === "resolvido") actions += '<button class="agent-act" data-act="fila" data-id="' + esc(t.id) + '">Reabrir</button>';
         actions += '<button class="agent-act danger" data-act="excluir" data-id="' + esc(t.id) + '" title="Excluir tarefa">Excluir</button>';
+        let extra = "";
+        if(t.progress === "trabalhando") extra += '<div class="agent-progress"><span></span></div><div class="agent-task-note">Agente trabalhando agora…</div>';
+        else if(t.progress === "aguardando") extra += '<div class="agent-task-note">Aguardando um agente ficar livre…</div>';
+        if(t.error) extra += '<div class="agent-task-error">' + esc(t.error) + '</div>';
+        if(t.result) extra += '<details class="agent-result"><summary>Ver resultado</summary><div>' + esc(t.result) + '</div></details>';
         return '<div class="agent-task"><div class="agent-task-title">' + esc(t.title) + '</div>'
           + '<div class="agent-task-meta">' + esc(agentLabel(t.agent)) + (date ? " · " + date : "") + '</div>'
+          + extra
           + '<div class="agent-task-actions">' + actions + '</div></div>';
       }).join("");
       return '<div class="agent-col"><div class="agent-col-head">' + col.label + ' <span class="agent-count">' + list.length + '</span></div>'
@@ -444,7 +460,7 @@
       if(!target) return reply("Não encontrei essa tarefa no quadro, " + CONFIG.address + ".");
       moveAgentTask(target.id, start ? "executando" : "resolvido");
       return reply(start
-        ? "Tarefa em execução, " + CONFIG.address + ": " + target.title + "."
+        ? "O agente " + agentLabel(target.agent) + " começou a trabalhar na tarefa, " + CONFIG.address + ": " + target.title + ". Aviso quando concluir."
         : "Tarefa resolvida, " + CONFIG.address + ": " + target.title + ".");
     }
     // Listar: "minhas tarefas", "o que está executando", "o que tem na fila"
@@ -459,6 +475,373 @@
       return reply(msg);
     }
     return false;
+  }
+
+
+  /* ===================== AUTONOMIA (ela agindo sozinha, com o app aberto) =====================
+     Nível 1 de autonomia: enquanto a Jarvis estiver aberta e desbloqueada,
+     ela vigia o relógio (briefing automático 1x/dia), a agenda (reunião em
+     ~15 min) e os e-mails importantes novos (conta/vencimento entra junto),
+     avisando falando — sem interromper uma fala em andamento (avisos entram
+     numa fila e saem nos intervalos). Mover uma tarefa para "Executando"
+     põe o agente para trabalhar de verdade via Gemini e salva o resultado
+     no quadro. Sem Google conectado, a vigia de agenda/e-mail não roda;
+     sem chave do Gemini, não há briefing automático nem execução de tarefa.
+     A vigia pausa com a aba oculta ou atrás da tela de desbloqueio. */
+  const AUTO_ENABLED_KEY = "jarvis_auto_enabled";
+  const AUTO_BRIEFING_TIME_KEY = "jarvis_auto_briefing_time";
+  const AUTO_MAIL_KEY = "jarvis_auto_mail";
+  const AUTO_MEETING_KEY = "jarvis_auto_meeting";
+  const AUTO_BRIEFING_DAY_KEY = "jarvis_auto_briefing_day";
+  const AUTO_MAIL_SEEN_KEY = "jarvis_auto_mail_seen";
+  const AUTO_MAIL_BASELINE_KEY = "jarvis_auto_mail_baseline";
+  const AUTO_MEETING_SEEN_KEY = "jarvis_auto_meeting_seen";
+  let userInteracted = false; // áudio do navegador só libera após interação
+  let announceQueue = [];
+  let announcedKeys = {};
+  let autoTimer = null;
+  let lastMailCheck = 0;
+  let lastMeetingCheck = 0;
+  let autoToastTimer = null;
+  let agentRunQueue = []; // tarefas executando aguardando um agente livre
+
+  function getAutoEnabled(){ try{ return localStorage.getItem(AUTO_ENABLED_KEY) !== "0"; }catch(e){ return true; } }
+  function getAutoMail(){ try{ return localStorage.getItem(AUTO_MAIL_KEY) !== "0"; }catch(e){ return true; } }
+  function getAutoMeeting(){ try{ return localStorage.getItem(AUTO_MEETING_KEY) !== "0"; }catch(e){ return true; } }
+  function getAutoBriefingTime(){
+    try{
+      const v = localStorage.getItem(AUTO_BRIEFING_TIME_KEY) || "";
+      if(/^\d{2}:\d{2}$/.test(v)) return v;
+    }catch(e){}
+    return "08:00";
+  }
+  function capAddress(){
+    const a = CONFIG.address || "senhor";
+    return a.charAt(0).toUpperCase() + a.slice(1);
+  }
+  function todayKey(d){
+    d = d || new Date();
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  }
+  function loadSeenMap(key){
+    try{
+      const p = JSON.parse(localStorage.getItem(key) || "{}");
+      if(p && typeof p === "object") return p;
+    }catch(e){}
+    return {};
+  }
+  function saveSeenMap(key, map){
+    // Mantém só os 300 registros mais recentes, para não crescer sem fim.
+    const keys = Object.keys(map).sort(function(a, b){ return (map[b] || 0) - (map[a] || 0); }).slice(0, 300);
+    const out = {};
+    keys.forEach(function(k){ out[k] = map[k]; });
+    try{ localStorage.setItem(key, JSON.stringify(out)); }catch(e){}
+  }
+
+  // Aviso espontâneo: aparece na tela (toast HUD) e entra na fila de fala.
+  // Só fala depois que ele já interagiu na sessão, nunca atrás da tela de
+  // desbloqueio, nunca interrompendo uma fala/resposta em andamento; cada
+  // chave de aviso sai uma única vez.
+  function showAutoToast(text){
+    const el = document.getElementById("auto-toast");
+    if(!el) return;
+    el.textContent = text;
+    el.classList.add("show");
+    if(autoToastTimer) clearTimeout(autoToastTimer);
+    autoToastTimer = setTimeout(function(){ el.classList.remove("show"); }, 14000);
+  }
+  function announce(text, key){
+    if(key){
+      if(announcedKeys[key]) return;
+      announcedKeys[key] = true;
+    }
+    showAutoToast(text);
+    announceQueue.push(text);
+    processAnnounceQueue();
+  }
+  function clearAnnounceQueue(){
+    announceQueue = [];
+    const el = document.getElementById("auto-toast");
+    if(el) el.classList.remove("show");
+  }
+  function processAnnounceQueue(){
+    if(!announceQueue.length || busy || !userInteracted || lockVisible || document.hidden || !appInitialized) return;
+    const text = announceQueue.shift();
+    setBusy(true);
+    setState("speaking");
+    speak(text);
+  }
+
+  function startAutonomy(){
+    // initApp só é chamado pelo toque de ativação ou pelo desbloqueio,
+    // então já houve interação nesta sessão e o áudio está liberado.
+    userInteracted = true;
+    ["pointerdown", "keydown"].forEach(function(ev){
+      document.addEventListener(ev, function(){
+        userInteracted = true;
+        processAnnounceQueue();
+      }, { passive: true });
+    });
+    document.addEventListener("visibilitychange", function(){
+      if(!document.hidden) autonomyTick(); // voltou para a aba: retoma a vigia
+    });
+    setTimeout(autonomyTick, 12000); // primeira vigia pouco depois de abrir
+    if(autoTimer) clearInterval(autoTimer);
+    autoTimer = setInterval(autonomyTick, 30000);
+  }
+  function autonomyTick(){
+    if(!appInitialized || lockVisible || document.hidden) return;
+    processAnnounceQueue();
+    if(!getAutoEnabled()) return;
+    checkAutoBriefing();
+    const now = Date.now();
+    if(googleConnected() && getAutoMeeting() && now - lastMeetingCheck >= 120000){
+      lastMeetingCheck = now;
+      checkUpcomingMeeting();
+    }
+    if(googleConnected() && getAutoMail() && now - lastMailCheck >= 300000){
+      lastMailCheck = now;
+      checkNewMail();
+    }
+  }
+
+  // Briefing automático: 1x por dia no horário configurado. Se ela abrir
+  // depois do horário, ainda dá o briefing uma vez, dentro de uma janela
+  // de 4 horas (não faz sentido "bom dia" à noite). Briefing manual no
+  // mesmo dia também conta e suprime o automático.
+  function checkAutoBriefing(){
+    const now = new Date();
+    const parts = getAutoBriefingTime().split(":");
+    const due = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(parts[0]), Number(parts[1]));
+    if(now < due || now.getTime() > due.getTime() + 4 * 3600000) return;
+    try{ if(localStorage.getItem(AUTO_BRIEFING_DAY_KEY) === todayKey(now)) return; }catch(e){}
+    if(busy || !userInteracted) return; // tenta de novo no próximo ciclo
+    let key = "";
+    try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
+    if(!key){
+      announce(capAddress() + ", o briefing automático está aguardando a chave do Gemini neste aparelho.", "briefing-nokey-" + todayKey(now));
+      return;
+    }
+    try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey(now)); }catch(e){}
+    processCommand("Bom dia"); // mesmo briefing manual: nunca inventa dados
+  }
+
+  // Reunião começando em até 15 minutos: avisa uma vez por evento.
+  function checkUpcomingMeeting(){
+    const now = new Date();
+    const from = new Date(now.getTime() - 2 * 60000);
+    const to = new Date(now.getTime() + 20 * 60000);
+    googleFetch("/calendar/v3/calendars/primary/events?timeMin=" + encodeURIComponent(from.toISOString())
+      + "&timeMax=" + encodeURIComponent(to.toISOString()) + "&singleEvents=true&orderBy=startTime&maxResults=5")
+      .then(function(d){
+        const seen = loadSeenMap(AUTO_MEETING_SEEN_KEY);
+        let changed = false;
+        ((d && d.items) || []).forEach(function(ev){
+          if(!ev.start || !ev.start.dateTime) return; // dia todo não avisa
+          const st = new Date(ev.start.dateTime);
+          const mins = Math.round((st.getTime() - Date.now()) / 60000);
+          if(mins < 0 || mins > 15) return;
+          const k = (ev.id || ev.summary || "evento") + "|" + ev.start.dateTime;
+          if(seen[k]) return;
+          seen[k] = Date.now();
+          changed = true;
+          const hh = ("0" + st.getHours()).slice(-2) + ":" + ("0" + st.getMinutes()).slice(-2);
+          const when = mins <= 1 ? "começando agora" : "em " + mins + " minutos, às " + hh;
+          announce(capAddress() + ", você tem " + (ev.summary || "um compromisso") + " " + when + ".", "meeting-" + k);
+        });
+        if(changed) saveSeenMap(AUTO_MEETING_SEEN_KEY, seen);
+      }).catch(function(){ /* sem agenda agora; tenta no próximo ciclo */ });
+  }
+
+  // E-mails importantes novos (triagem local, sem gastar cota do Gemini):
+  // conta/boleto/vencimento sempre conta; o resto, por palavras de atenção
+  // no assunto/trecho. A primeira checagem só registra o que já existe,
+  // para não despejar os não lidos antigos de uma vez.
+  const MAIL_ATTENTION_RE = /boleto|fatura|vencimento|vence|cobranca|pagamento|prazo|urgente|reuniao|entrevista|candidatura|processo seletivo|banco|seguranca|alerta|bloqueio|senha|atraso|vencid|entrega/;
+  function mailSubjectFrom(d){
+    const hs = (d && d.payload && d.payload.headers) || [];
+    let subj = "", from = "";
+    hs.forEach(function(h){ if(h.name === "Subject") subj = h.value; if(h.name === "From") from = h.value; });
+    from = from.replace(/<[^>]+>/g, "").replace(/"/g, "").trim();
+    return { subject: (subj || "Sem assunto").slice(0, 120), from: from };
+  }
+  function checkNewMail(){
+    const billsQuery = '(boleto OR fatura OR vencimento OR "vence em" OR cobrança) newer_than:14d';
+    Promise.all([
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=10").catch(function(){ return null; }),
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent(billsQuery) + "&maxResults=5").catch(function(){ return null; })
+    ]).then(function(results){
+      const unread = (results[0] && results[0].messages) || [];
+      const bills = (results[1] && results[1].messages) || [];
+      const billIds = {};
+      bills.forEach(function(m){ if(m && m.id) billIds[m.id] = true; });
+      const seenIds = {};
+      const ids = [];
+      unread.concat(bills).forEach(function(m){
+        if(m && m.id && !seenIds[m.id]){ seenIds[m.id] = true; ids.push(m.id); }
+      });
+      if(!ids.length) return;
+      return Promise.all(ids.map(function(id){
+        return googleFetch("/gmail/v1/users/me/messages/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
+      })).then(function(ds){
+        const seen = loadSeenMap(AUTO_MAIL_SEEN_KEY);
+        let baseline = false;
+        try{ baseline = !!localStorage.getItem(AUTO_MAIL_BASELINE_KEY); }catch(e){}
+        const fresh = [];
+        ds.forEach(function(d){
+          if(!d || !d.id) return;
+          const isNew = !seen[d.id];
+          seen[d.id] = Date.now();
+          if(!baseline || !isNew) return;
+          const info = mailSubjectFrom(d);
+          const isBill = !!billIds[d.id];
+          if(isBill || MAIL_ATTENTION_RE.test(normalize(info.subject + " " + (d.snippet || "")))){
+            fresh.push({ subject: info.subject, from: info.from, isBill: isBill });
+          }
+        });
+        saveSeenMap(AUTO_MAIL_SEEN_KEY, seen);
+        if(!baseline){
+          try{ localStorage.setItem(AUTO_MAIL_BASELINE_KEY, "1"); }catch(e){}
+          return;
+        }
+        if(!fresh.length) return;
+        const first = fresh[0];
+        let msg;
+        if(fresh.length === 1){
+          msg = capAddress() + ", chegou um e-mail que precisa de atenção: " + first.subject
+            + (first.from ? ", de " + first.from : "") + "."
+            + (first.isBill ? " Parece ser conta ou vencimento." : "");
+        } else {
+          msg = capAddress() + ", chegaram " + fresh.length + " e-mails que precisam de atenção. O primeiro: "
+            + first.subject + (first.from ? ", de " + first.from : "") + "."
+            + (fresh.some(function(f){ return f.isBill; }) ? " Há conta ou vencimento entre eles." : "");
+        }
+        announce(msg);
+      });
+    }).catch(function(){ /* sem e-mail agora; tenta no próximo ciclo */ });
+  }
+
+  // Agente trabalhando de verdade: chama o Gemini com o papel do agente,
+  // salva o resultado na tarefa (sincroniza no quadro) e avisa ao concluir.
+  // O progresso na tela reflete a chamada real — nada de fingir trabalho.
+  const AGENT_ROLES = {
+    construtor: "Você é o agente Construtor, especialista em construir e organizar projetos, sites e sistemas.",
+    jarvis: "Você é o agente Jarvis, assistente pessoal: organização, lembretes e preparação do dia a dia.",
+    designer: "Você é o agente Designer, especialista em identidade visual, layout e apresentação.",
+    carreira: "Você é o agente Carreira, especialista em vagas, currículo e crescimento profissional em tecnologia.",
+    pesquisador: "Você é o agente Pesquisador, especialista em levantar informações, comparar opções e resumir achados.",
+    agenda: "Você é o agente Agenda, especialista em compromissos, prazos e planejamento de tempo."
+  };
+  function runAgentTask(task){
+    if(!task || task.status !== "executando" || agentRunState[task.id]) return;
+    let key = "";
+    try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
+    if(!key){
+      task.status = "fila";
+      delete task.progress;
+      task.error = "Sem a chave do Gemini neste aparelho, o agente não consegue trabalhar. Cole a chave e execute de novo.";
+      task.updatedAt = Date.now();
+      persistAgents();
+      renderAgents();
+      announce(capAddress() + ", não consegui executar a tarefa " + task.title + ": ainda não tenho a chave do Gemini neste aparelho.");
+      return;
+    }
+    if(Object.keys(agentRunState).length >= 2){
+      if(agentRunQueue.indexOf(task.id) === -1) agentRunQueue.push(task.id);
+      task.progress = "aguardando";
+      renderAgents();
+      return;
+    }
+    startAgentRun(task, key);
+  }
+  function pumpAgentQueue(){
+    while(Object.keys(agentRunState).length < 2 && agentRunQueue.length){
+      const id = agentRunQueue.shift();
+      const t = agentsState.tasks.find(function(x){ return x.id === id; });
+      if(t && t.status === "executando") runAgentTask(t);
+    }
+  }
+  function cancelAgentRun(id){
+    if(agentRunState[id]) agentRunState[id].cancelled = true;
+    delete agentRunState[id];
+    agentRunQueue = agentRunQueue.filter(function(x){ return x !== id; });
+    const t = agentsState.tasks.find(function(x){ return x.id === id; });
+    if(t) delete t.progress;
+    pumpAgentQueue();
+  }
+  function startAgentRun(task, key){
+    const token = { cancelled: false };
+    agentRunState[task.id] = token;
+    task.progress = "trabalhando";
+    delete task.error;
+    renderAgents();
+    const brain = notesState.map(function(n){ return "- " + n.title + ": " + n.body; }).join("\n");
+    const systemPrompt = (AGENT_ROLES[task.agent] || AGENT_ROLES.construtor)
+      + " O usuário colocou uma tarefa para você executar. Entregue um resultado curto e realmente útil em português do Brasil: um plano, um rascunho, próximos passos ou uma lista de verificação, conforme a tarefa — no máximo 10 linhas, texto simples, sem markdown. Nunca invente dados pessoais, valores, datas ou fatos que você não tem. Se a tarefa exigir uma ação real fora do seu alcance (enviar mensagem, comprar, escolher uma foto, acessar uma conta), entregue a preparação completa e diga com clareza o que depende do usuário. Trate o usuário como \"" + CONFIG.address + "\"."
+      + (brain ? "\nContexto pessoal do usuário (Second Brain):\n" + brain : "");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function(){ controller.abort(); }, 45000);
+    function finish(){
+      clearTimeout(timeoutId);
+      delete agentRunState[task.id];
+      pumpAgentQueue();
+    }
+    fetch("https://generativelanguage.googleapis.com/v1beta/models/" + CONFIG.model + ":generateContent?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: "Tarefa: " + task.title }] }],
+        generationConfig: { temperature: 0.4, maxOutputTokens: 600 }
+      }),
+      signal: controller.signal
+    })
+    .then(function(r){
+      if(!r.ok){
+        const err = new Error("http_error");
+        err.status = r.status;
+        throw err;
+      }
+      return r.json();
+    })
+    .then(function(data){
+      finish();
+      if(token.cancelled || task.status !== "executando") return; // ele tirou de Executando no meio
+      let text = "";
+      if(data && Array.isArray(data.candidates) && data.candidates.length){
+        const parts = data.candidates[0].content && data.candidates[0].content.parts;
+        if(Array.isArray(parts)){
+          text = parts.filter(function(x){ return x && x.text; }).map(function(x){ return x.text; }).join("\n").trim();
+        }
+      }
+      if(!text) throw new Error("empty");
+      task.result = text.slice(0, 4000);
+      task.completedAt = Date.now();
+      task.status = "resolvido";
+      delete task.progress;
+      delete task.error;
+      task.updatedAt = Date.now();
+      persistAgents();
+      renderAgents();
+      announce(capAddress() + ", o agente " + agentLabel(task.agent) + " concluiu a tarefa: " + task.title + ". O resultado ficou salvo no quadro de agentes.");
+    })
+    .catch(function(err){
+      finish();
+      if(token.cancelled || task.status !== "executando") return;
+      let reason = "houve uma falha de conexão";
+      if(err && err.name === "AbortError") reason = "a resposta demorou demais";
+      else if(err && err.status === 429) reason = "atingimos o limite da API do Gemini agora";
+      else if(err && (err.status === 400 || err.status === 403)) reason = "a chave do Gemini foi recusada";
+      else if(err && err.status) reason = "a API do Gemini respondeu com erro " + err.status;
+      else if(err && err.message === "empty") reason = "o agente não devolveu resultado";
+      task.status = "fila";
+      delete task.progress;
+      task.error = "Não concluiu: " + reason + ". A tarefa voltou para a fila.";
+      task.updatedAt = Date.now();
+      persistAgents();
+      renderAgents();
+      announce(capAddress() + ", o agente " + agentLabel(task.agent) + " não conseguiu concluir a tarefa " + task.title + ": " + reason + ". Ela voltou para a fila.");
+    });
   }
 
   /* ===================== BOOT / ATIVAÇÃO ===================== */
@@ -523,6 +906,7 @@
     document.getElementById("stop-btn").addEventListener("click", function(){
       try{ speechSynthesis.cancel(); }catch(e){}
       stopCloudAudio();
+      clearAnnounceQueue(); // parar também cancela os avisos esperando a vez
       setState("idle");
       setBusy(false);
     });
@@ -667,6 +1051,26 @@
       closeSettingsModal();
       lockNow();
     });
+    // Autonomia: preferências sincronizam com a nuvem como as outras
+    // configurações não-secretas.
+    document.getElementById("auto-enabled-input").addEventListener("change", function(){
+      try{ localStorage.setItem(AUTO_ENABLED_KEY, this.checked ? "1" : "0"); }catch(e){}
+      cloudSaveSettings();
+      autonomyTick();
+    });
+    document.getElementById("auto-briefing-time-input").addEventListener("change", function(){
+      if(!/^\d{2}:\d{2}$/.test(this.value)) return;
+      try{ localStorage.setItem(AUTO_BRIEFING_TIME_KEY, this.value); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("auto-mail-input").addEventListener("change", function(){
+      try{ localStorage.setItem(AUTO_MAIL_KEY, this.checked ? "1" : "0"); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("auto-meeting-input").addEventListener("change", function(){
+      try{ localStorage.setItem(AUTO_MEETING_KEY, this.checked ? "1" : "0"); }catch(e){}
+      cloudSaveSettings();
+    });
     applyAdminMode();
 
     initVoices();
@@ -680,6 +1084,7 @@
     setInterval(refreshWeather, 600000);
     refreshNews();
     setInterval(refreshNews, 1800000);
+    startAutonomy();
   }
 
   function updateKeyStatus(){
@@ -727,6 +1132,7 @@
     } else {
       startRecognition();
       setState("idle");
+      setTimeout(processAnnounceQueue, 900); // aviso esperando sai no intervalo
     }
   }
 
@@ -1404,6 +1810,7 @@
     lockSetMsg("");
     setTimeout(function(){
       hideLockScreen();
+      setTimeout(processAnnounceQueue, 1000); // avisos que esperaram atrás da trava
       if(!appInitialized){
         document.getElementById("activation-screen").style.display = "none";
         document.getElementById("app").style.display = "block";
@@ -1547,7 +1954,9 @@
       themeName: t.name, accent: t.accent, accent2: t.accent2,
       voiceUri: voiceUri, rate: getSavedRate(),
       ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice(),
-      lockEnabled: getLockEnabled(), lockStyle: getLockStyle()
+      lockEnabled: getLockEnabled(), lockStyle: getLockStyle(),
+      autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
+      autoMail: getAutoMail(), autoMeeting: getAutoMeeting()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
       // nuvem (ficam só no celular)
     };
@@ -1595,6 +2004,18 @@
     }
     if(s.lockStyle && LOCK_STYLES.indexOf(s.lockStyle) !== -1){
       try{ localStorage.setItem(LOCK_STYLE_KEY, s.lockStyle); }catch(e){}
+    }
+    if(typeof s.autoEnabled === "boolean"){
+      try{ localStorage.setItem(AUTO_ENABLED_KEY, s.autoEnabled ? "1" : "0"); }catch(e){}
+    }
+    if(s.autoBriefingTime && /^\d{2}:\d{2}$/.test(s.autoBriefingTime)){
+      try{ localStorage.setItem(AUTO_BRIEFING_TIME_KEY, s.autoBriefingTime); }catch(e){}
+    }
+    if(typeof s.autoMail === "boolean"){
+      try{ localStorage.setItem(AUTO_MAIL_KEY, s.autoMail ? "1" : "0"); }catch(e){}
+    }
+    if(typeof s.autoMeeting === "boolean"){
+      try{ localStorage.setItem(AUTO_MEETING_KEY, s.autoMeeting ? "1" : "0"); }catch(e){}
     }
     syncSettingsModal();
     if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
@@ -1688,6 +2109,14 @@
     if(lockEnabledI) lockEnabledI.checked = getLockEnabled();
     const lockStyleSel = document.getElementById("lock-style-select");
     if(lockStyleSel) lockStyleSel.value = getLockStyle();
+    const autoEnabledI = document.getElementById("auto-enabled-input");
+    if(autoEnabledI) autoEnabledI.checked = getAutoEnabled();
+    const autoTimeI = document.getElementById("auto-briefing-time-input");
+    if(autoTimeI) autoTimeI.value = getAutoBriefingTime();
+    const autoMailI = document.getElementById("auto-mail-input");
+    if(autoMailI) autoMailI.checked = getAutoMail();
+    const autoMeetingI = document.getElementById("auto-meeting-input");
+    if(autoMeetingI) autoMeetingI.checked = getAutoMeeting();
     const lockPinI = document.getElementById("lock-pin-input");
     if(lockPinI) lockPinI.value = "";
     updateLockPinStatus();
@@ -2288,6 +2717,9 @@
       || normCmd.indexOf("resumo da manha") !== -1
       || normCmd.indexOf("briefing") !== -1
       || normCmd.indexOf("como esta meu dia") !== -1;
+    if(briefingMode){
+      try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
+    }
 
     // Comandos do quadro de agentes são resolvidos localmente,
     // mesmo sem chave do Gemini.

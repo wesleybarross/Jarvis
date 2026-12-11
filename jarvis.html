@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.3 · REBUILD</div>
+    <div class="boot-version">v1.4 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -127,6 +127,8 @@
       </div>
       <div id="agents-board" class="agents-board"></div>
     </div>
+
+    <div id="auto-toast" role="status"></div>
 
     <!-- ===== RODAPÉ ===== -->
     <footer id="site-footer">© 2026 Wesley Barros — Todos os direitos reservados</footer>
@@ -275,6 +277,25 @@
         <span id="lock-pin-status" class="key-status no">SEM PIN</span>
       </div>
       <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Trava visual estilo HUD ao abrir o Jarvis, com código PIN e, no estilo Corredor, detecção de rosto pela câmera. O PIN fica guardado só neste aparelho (nunca vai para a nuvem). Sem PIN definido, basta tocar em Desbloquear. É uma trava de tela, não substitui a senha do aparelho.</div>
+      <label>Autonomia — ela agindo sozinha</label>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="auto-enabled-input" type="checkbox" style="width:auto"> Agir sozinha
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          Briefing automático às
+          <input id="auto-briefing-time-input" type="time" value="08:00" style="width:auto">
+        </label>
+      </div>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="auto-mail-input" type="checkbox" style="width:auto"> Avisar e-mails importantes
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="auto-meeting-input" type="checkbox" style="width:auto"> Avisar reunião próxima
+        </label>
+      </div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada: briefing da manhã automático no horário escolhido (uma vez por dia), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -302,6 +323,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.3"></script>
+<script src="app.js?v=1.4"></script>
 </body>
 </html>
