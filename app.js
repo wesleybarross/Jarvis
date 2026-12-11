@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.3"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -2473,6 +2473,12 @@
   let pulseAnimId = null;
   let pulseState = [];
   let edgesData = [];
+  let graphAngle = 0;        // ângulo orbital atual (preservado entre renders)
+  let graphTouchPauseUntil = 0;
+  const GRAPH_ORBIT_SECONDS = 50; // uma volta completa em ~50s
+  function graphReducedMotion(){
+    try{ return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){ return false; }
+  }
 
   function renderGraph(){
     const container = document.getElementById("graph-container");
@@ -2495,12 +2501,14 @@
     const n = notes.length || 1;
 
     const nodes = notes.map(function(note, i){
-      const angle = (i / n) * Math.PI * 2 - Math.PI/2;
+      const baseAngle = (i / n) * Math.PI * 2 - Math.PI/2;
+      const angle = baseAngle + graphAngle;
       const x = coreX + Math.cos(angle) * rx;
       const y = coreY + Math.sin(angle) * ry;
       const r = 20 + Math.min(26, (degree[note.id]||0) * 6);
       const color = (AREA[note.area] && AREA[note.area].color) || AREA.meta.color;
-      return { id: note.id, title: note.title, area: note.area, color: color, x: x, y: y, r: r };
+      return { id: note.id, title: note.title, area: note.area, color: color, x: x, y: y, r: r,
+               baseAngle: baseAngle, phase: i * 1.37 };
     });
     const nodeById = {};
     nodes.forEach(function(nd){ nodeById[nd.id] = nd; });
@@ -2512,7 +2520,7 @@
       const midx = (a.x+b.x)/2, midy = (a.y+b.y)/2;
       const ctrlX = midx + (coreX - midx) * 0.35;
       const ctrlY = midy + (coreY - midy) * 0.35;
-      return { x1:a.x, y1:a.y, cx:ctrlX, cy:ctrlY, x2:b.x, y2:b.y };
+      return { aId:pair[0], bId:pair[1], x1:a.x, y1:a.y, cx:ctrlX, cy:ctrlY, x2:b.x, y2:b.y };
     }).filter(Boolean);
 
     let svg = "";
@@ -2530,25 +2538,30 @@
 
     // raios finos núcleo -> nó
     nodes.forEach(function(nd){
-      svg += '<line x1="'+coreX+'" y1="'+coreY+'" x2="'+nd.x+'" y2="'+nd.y+'" stroke="'+nd.color+'" stroke-width="1" opacity="0.22"/>';
+      svg += '<line class="jv-ray" x1="'+coreX+'" y1="'+coreY+'" x2="'+nd.x+'" y2="'+nd.y+'" stroke="'+nd.color+'" stroke-width="1" opacity="0.22"/>';
     });
 
     // arestas densas (curvas)
     edgesData.forEach(function(e){
       svg += '<path class="jv-edge" d="M '+e.x1+' '+e.y1+' Q '+e.cx+' '+e.cy+' '+e.x2+' '+e.y2+'" '
            + 'stroke="url(#edgeGrad)" stroke-width="1.6" fill="none" stroke-dasharray="6 7" opacity="0.55">'
-           + '<animate attributeName="stroke-dashoffset" from="0" to="-26" dur="1.3s" repeatCount="indefinite"/>'
+           + (graphReducedMotion() ? '' : '<animate attributeName="stroke-dashoffset" from="0" to="-26" dur="1.3s" repeatCount="indefinite"/>')
            + '</path>';
     });
 
     // pulsos de sinapse (posicionados via JS)
-    const pulseCount = edgesData.length ? 12 : 0;
+    const pulseCount = edgesData.length ? 16 : 0;
     for(let i=0;i<pulseCount;i++){
       svg += '<circle class="jv-pulse" r="3" fill="#ffffff" opacity="0"/>';
+    }
+    const rayPulseCount = Math.min(16, nodes.length * 2);
+    for(let i=0;i<rayPulseCount;i++){
+      svg += '<circle class="jv-ray-pulse" r="2.4" fill="#cfe9ff" opacity="0"/>';
     }
 
     // núcleo central
     svg += '<g class="jv-core" transform="translate('+coreX+','+coreY+')">';
+    svg += '<circle class="jv-core-halo" r="74" fill="' + AREA_ACCENT2() + '" opacity="0.10"/>';
     svg += '<circle class="jv-core-pulse" r="52" fill="url(#coreGrad)" filter="url(#glow)"/>';
     svg += '<text text-anchor="middle" dominant-baseline="central" font-size="34">🧠</text>';
     svg += '</g>';
@@ -2557,7 +2570,7 @@
     nodes.forEach(function(nd){
       const shortTitle = nd.title.length > 14 ? nd.title.slice(0,13) + "…" : nd.title;
       svg += '<g class="jv-node" data-id="'+nd.id+'" transform="translate('+nd.x+','+nd.y+')">';
-      svg += '<circle class="jv-ring" r="'+(nd.r+8)+'" fill="none" stroke="'+nd.color+'" stroke-width="1.5"/>';
+      svg += '<circle class="jv-ring" r="'+(nd.r+8)+'" fill="none" stroke="'+nd.color+'" stroke-width="1.5" style="animation-delay:-'+(nd.phase % 3.2).toFixed(2)+'s"/>';
       svg += '<circle class="jv-core-node" r="'+nd.r+'" fill="'+nd.color+'" opacity="0.88" filter="url(#glow)"/>';
       svg += '<text y="'+(nd.r+16)+'" text-anchor="middle" fill="#dce9fb" font-size="12" font-family="var(--sans)">'+esc(shortTitle)+'</text>';
       svg += '</g>';
@@ -2573,39 +2586,130 @@
       });
     });
 
-    setupPulses(container);
+    setupGraphAnimation(container, nodes, coreX, coreY, rx, ry);
     updateLegend(nodes);
     updateCounts();
   }
 
   function AREA_ACCENT2(){ return "#8b5cf6"; }
 
-  function setupPulses(container){
+  // Animação viva do grafo: órbita lenta das notas ao redor do núcleo,
+  // pulso/respiração dos nós e do núcleo, flutuação orgânica e partículas
+  // fluindo pelas linhas em direção ao centro. Um único rAF; pausa com a
+  // aba oculta, tela de desbloqueio/ativação por cima, app não iniciado,
+  // toque no grafo e prefers-reduced-motion (aí fica estático).
+  function setupGraphAnimation(container, nodes, coreX, coreY, rx, ry){
     if(pulseAnimId){ cancelAnimationFrame(pulseAnimId); pulseAnimId = null; }
-    const els = Array.from(container.querySelectorAll(".jv-pulse"));
-    if(!els.length || !edgesData.length) return;
-    pulseState = els.map(function(){
-      return { edgeIdx: Math.floor(Math.random()*edgesData.length), t: Math.random(), speed: 0.25 + Math.random()*0.25 };
+    if(graphReducedMotion() || !nodes.length) return;
+
+    const nodeEls = {};
+    container.querySelectorAll(".jv-node").forEach(function(g){
+      nodeEls[g.getAttribute("data-id")] = { g: g, core: g.querySelector(".jv-core-node") };
     });
+    const rayEls = Array.from(container.querySelectorAll(".jv-ray"));
+    const edgeEls = Array.from(container.querySelectorAll(".jv-edge"));
+    const pulseEls = Array.from(container.querySelectorAll(".jv-pulse"));
+    const rayPulseEls = Array.from(container.querySelectorAll(".jv-ray-pulse"));
+    const coreG = container.querySelector(".jv-core");
+    const halo = container.querySelector(".jv-core-halo");
+    const lockScreen = document.getElementById("lock-screen");
+    const activationScreen = document.getElementById("activation-screen");
+
+    pulseState = pulseEls.map(function(){
+      return { edgeIdx: Math.floor(Math.random()*Math.max(1, edgesData.length)), t: Math.random(), speed: 0.22 + Math.random()*0.2 };
+    });
+    const rayPulseState = rayPulseEls.map(function(_, i){
+      return { nodeIdx: i % nodes.length, t: Math.random(), speed: 0.16 + Math.random()*0.14 };
+    });
+
+    container.onpointerdown = function(){
+      graphTouchPauseUntil = performance.now() + 2500; // pausa p/ tocar na nota com precisão
+    };
+
+    function graphPaused(now){
+      if(document.hidden) return true;
+      if(typeof appInitialized !== "undefined" && !appInitialized) return true;
+      if(lockScreen && lockScreen.classList.contains("show")) return true;
+      if(activationScreen && activationScreen.style.display === "flex") return true;
+      if(now < graphTouchPauseUntil) return true;
+      return false;
+    }
+
     let last = performance.now();
+    let elapsed = 0;
     function frame(now){
+      pulseAnimId = requestAnimationFrame(frame);
       const dt = Math.min(0.05, (now - last)/1000);
       last = now;
+      if(graphPaused(now)) return;
+      elapsed += dt;
+      graphAngle += (Math.PI * 2 / GRAPH_ORBIT_SECONDS) * dt;
+
+      const pos = {};
+      nodes.forEach(function(nd, i){
+        const ang = nd.baseAngle + graphAngle;
+        const wobble = Math.sin(elapsed * 0.7 + nd.phase) * 6;      // flutuação radial
+        const bob = Math.sin(elapsed * 0.9 + nd.phase * 1.7) * 3;   // balanço vertical
+        const x = coreX + Math.cos(ang) * (rx + wobble);
+        const y = coreY + Math.sin(ang) * (ry + wobble * 0.6) + bob;
+        pos[nd.id] = { x: x, y: y };
+        const scale = 1 + 0.07 * Math.sin(elapsed * (1.6 + (i % 3) * 0.35) + nd.phase);
+        const el = nodeEls[nd.id];
+        if(el){
+          el.g.setAttribute("transform", "translate(" + x.toFixed(1) + "," + y.toFixed(1) + ") scale(" + scale.toFixed(3) + ")");
+          if(el.core) el.core.setAttribute("opacity", (0.82 + 0.13 * Math.sin(elapsed * 1.8 + nd.phase)).toFixed(2));
+        }
+        const ray = rayEls[i];
+        if(ray){ ray.setAttribute("x2", x.toFixed(1)); ray.setAttribute("y2", y.toFixed(1)); }
+      });
+
+      edgesData.forEach(function(e, i){
+        const a = pos[e.aId], b = pos[e.bId], el = edgeEls[i];
+        if(!a || !b || !el) return;
+        const midx = (a.x + b.x)/2, midy = (a.y + b.y)/2;
+        e.x1 = a.x; e.y1 = a.y; e.x2 = b.x; e.y2 = b.y;
+        e.cx = midx + (coreX - midx) * 0.35;
+        e.cy = midy + (coreY - midy) * 0.35;
+        el.setAttribute("d", "M " + e.x1.toFixed(1) + " " + e.y1.toFixed(1) +
+          " Q " + e.cx.toFixed(1) + " " + e.cy.toFixed(1) + " " + e.x2.toFixed(1) + " " + e.y2.toFixed(1));
+      });
+
+      // núcleo vivo: respiração + halo oscilando
+      if(coreG){
+        const cs = 1 + 0.05 * Math.sin(elapsed * 1.1);
+        coreG.setAttribute("transform", "translate(" + coreX + "," + coreY + ") scale(" + cs.toFixed(3) + ")");
+      }
+      if(halo){
+        halo.setAttribute("r", (74 + 10 * Math.sin(elapsed * 0.9)).toFixed(1));
+        halo.setAttribute("opacity", (0.09 + 0.045 * Math.sin(elapsed * 0.9)).toFixed(3));
+      }
+
+      // partículas nas arestas
       pulseState.forEach(function(p, i){
+        const e = edgesData[p.edgeIdx];
+        const el = pulseEls[i];
+        if(!e || !el) return;
         p.t += p.speed * dt;
         if(p.t > 1){ p.t = 0; p.edgeIdx = Math.floor(Math.random()*edgesData.length); }
-        const e = edgesData[p.edgeIdx];
-        if(!e) return;
         const t = p.t;
-        const x = (1-t)*(1-t)*e.x1 + 2*(1-t)*t*e.cx + t*t*e.x2;
-        const y = (1-t)*(1-t)*e.y1 + 2*(1-t)*t*e.cy + t*t*e.y2;
-        const op = Math.sin(t * Math.PI);
-        const el = els[i];
-        el.setAttribute("cx", x);
-        el.setAttribute("cy", y);
-        el.setAttribute("opacity", op.toFixed(2));
+        el.setAttribute("cx", ((1-t)*(1-t)*e.x1 + 2*(1-t)*t*e.cx + t*t*e.x2).toFixed(1));
+        el.setAttribute("cy", ((1-t)*(1-t)*e.y1 + 2*(1-t)*t*e.cy + t*t*e.y2).toFixed(1));
+        el.setAttribute("opacity", Math.sin(t * Math.PI).toFixed(2));
       });
-      pulseAnimId = requestAnimationFrame(frame);
+
+      // partículas nos raios, fluindo da nota para o centro
+      rayPulseState.forEach(function(p, i){
+        const nd = nodes[p.nodeIdx];
+        const el = rayPulseEls[i];
+        if(!nd || !el || !pos[nd.id]) return;
+        p.t += p.speed * dt;
+        if(p.t > 1){ p.t = 0; p.nodeIdx = Math.floor(Math.random()*nodes.length); }
+        const from = pos[nd.id];
+        const t = p.t;
+        el.setAttribute("cx", (from.x + (coreX - from.x) * t).toFixed(1));
+        el.setAttribute("cy", (from.y + (coreY - from.y) * t).toFixed(1));
+        el.setAttribute("opacity", (Math.sin(t * Math.PI) * 0.9).toFixed(2));
+      });
     }
     pulseAnimId = requestAnimationFrame(frame);
   }

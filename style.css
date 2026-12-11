@@ -202,6 +202,9 @@
   .jv-core-pulse{animation:corepulse 2.6s ease-in-out infinite; transform-origin:center;}
   @keyframes corepulse{0%,100%{transform:scale(1);} 50%{transform:scale(1.07);}}
   .jv-node.blink .jv-core-node{animation:blinkNode 1.1s ease-in-out 2;}
+  @media (prefers-reduced-motion: reduce){
+    .jv-ring, .jv-core-pulse{animation:none;}
+  }
   @keyframes blinkNode{0%,100%{opacity:.85;} 50%{opacity:1; filter:brightness(1.8);}}
 
   .legend{display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-top:8px; padding-top:10px; border-top:1px solid var(--panel-border);}
