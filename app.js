@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.4"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -592,6 +592,12 @@
   function autonomyTick(){
     if(!appInitialized || lockVisible || document.hidden) return;
     processAnnounceQueue();
+    // Notícias em tempo real: atualiza a cada ~10 min com ela aberta e
+    // desbloqueada (independente do "Agir sozinha"; o aviso falado de
+    // manchete nova é que depende dele). Uma busca alimenta seção,
+    // contexto do Gemini e briefing.
+    if(Date.now() - lastNewsCheck >= NEWS_REFRESH_MS) refreshNews(false);
+    else if(newsItems.length && Math.floor(Date.now() / 60000) !== lastNewsRenderMin) renderNews(); // mantém os "há X min" frescos
     if(!getAutoEnabled()) return;
     checkAutoBriefing();
     const now = Date.now();
@@ -844,6 +850,449 @@
     });
   }
 
+
+  /* ===================== TRÂNSITO (Waze ao vivo + trajeto estimado) =====================
+     Mapa de trânsito ao vivo do Waze embutido (embed.waze.com, sem chave),
+     centrado em São Paulo ou na localização do aparelho (usada só aqui,
+     nunca salva nem sincronizada). O trajeto casa -> trabalho usa OSRM
+     público + geocodificação Nominatim, sem chave: é tempo de fluxo livre,
+     SEM trânsito ao vivo — sempre rotulado como estimativa. Quem mostra o
+     trânsito real é o mapa. Endereços de casa/trabalho sincronizam como as
+     outras configurações não-secretas. */
+  const HOME_ADDRESS_KEY = "jarvis_home_address";
+  const WORK_ADDRESS_KEY = "jarvis_work_address";
+  const GEO_CACHE_KEY = "jarvis_geo_cache";
+  const ROUTE_CACHE_KEY = "jarvis_route_cache";
+  const SP_CENTER = { lat: -23.5505, lon: -46.6333 };
+  let trafficMapLoaded = false;
+  let trafficCenterLabel = "São Paulo";
+  let routeState = null; // { minutes, km, at } do trajeto estimado
+  let routeError = "";
+  let routePromise = null;
+
+  function getHomeAddress(){ try{ return (localStorage.getItem(HOME_ADDRESS_KEY) || "").trim(); }catch(e){ return ""; } }
+  function getWorkAddress(){ try{ return (localStorage.getItem(WORK_ADDRESS_KEY) || "").trim(); }catch(e){ return ""; } }
+  function routeConfigured(){ return !!(getHomeAddress() && getWorkAddress()); }
+
+  function wazeEmbedUrl(lat, lon, zoom){
+    return "https://embed.waze.com/iframe?zoom=" + (zoom || 12)
+      + "&lat=" + encodeURIComponent(lat) + "&lon=" + encodeURIComponent(lon) + "&ct=livemap";
+  }
+  function setTrafficStatus(text){
+    const el = document.getElementById("traffic-status");
+    if(el) el.textContent = text;
+  }
+  function loadTrafficMap(lat, lon, zoom, label){
+    const wrap = document.getElementById("traffic-map-wrap");
+    if(!wrap) return;
+    trafficCenterLabel = label || trafficCenterLabel;
+    setTrafficStatus(trafficCenterLabel);
+    const open = document.getElementById("traffic-open-waze");
+    if(open) open.href = "https://www.waze.com/live-map?lat=" + encodeURIComponent(lat) + "&lng=" + encodeURIComponent(lon) + "&zoom=" + (zoom || 12);
+    let frame = document.getElementById("traffic-frame");
+    if(!frame){
+      wrap.innerHTML = "";
+      frame = document.createElement("iframe");
+      frame.id = "traffic-frame";
+      frame.title = "Mapa de trânsito ao vivo do Waze";
+      frame.setAttribute("loading", "lazy");
+      frame.setAttribute("allowfullscreen", "");
+      wrap.appendChild(frame);
+      // Se o mapa não carregar (rede/bloqueio), avisa com caminho alternativo.
+      frame.addEventListener("load", function(){ trafficMapLoaded = true; });
+    }
+    trafficMapLoaded = false;
+    frame.src = wazeEmbedUrl(lat, lon, zoom);
+    setTimeout(function(){
+      if(!trafficMapLoaded){
+        setTrafficStatus(trafficCenterLabel + " · se o mapa não aparecer, toque em Abrir no Waze");
+      }
+    }, 12000);
+  }
+  function locateTraffic(){
+    if(!navigator.geolocation){
+      setTrafficStatus("Localização não disponível neste aparelho");
+      return;
+    }
+    setTrafficStatus("Buscando sua localização…");
+    navigator.geolocation.getCurrentPosition(function(pos){
+      // A posição só centra o mapa neste aparelho: não é salva nem sincronizada.
+      loadTrafficMap(pos.coords.latitude, pos.coords.longitude, 13, "Sua localização");
+    }, function(){
+      setTrafficStatus("Não consegui sua localização — mapa segue em " + trafficCenterLabel);
+    }, { timeout: 10000, maximumAge: 60000 });
+  }
+  function scrollToPanel(id){
+    const el = document.getElementById(id);
+    if(el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // Geocodificação leve (Nominatim, sem chave) com cache local por endereço,
+  // para não repetir chamadas a cada abertura.
+  function geocodeAddress(address){
+    let cache = {};
+    try{ cache = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || "{}") || {}; }catch(e){}
+    const key = normalize(address);
+    if(cache[key] && typeof cache[key].lat === "number") return Promise.resolve(cache[key]);
+    const q = /brasil/i.test(address) ? address : address + ", Brasil";
+    const c = new AbortController();
+    const t = setTimeout(function(){ c.abort(); }, 8000);
+    return fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&q=" + encodeURIComponent(q), { signal: c.signal })
+      .then(function(r){ clearTimeout(t); return r.json(); })
+      .then(function(d){
+        const hit = Array.isArray(d) && d[0];
+        if(!hit) throw new Error("endereço não encontrado");
+        const coord = { lat: parseFloat(hit.lat), lon: parseFloat(hit.lon) };
+        cache[key] = coord;
+        try{ localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(cache)); }catch(e){}
+        return coord;
+      });
+  }
+  function loadRouteCache(){
+    try{
+      const p = JSON.parse(localStorage.getItem(ROUTE_CACHE_KEY) || "null");
+      if(p && p.home === getHomeAddress() && p.work === getWorkAddress()
+        && typeof p.minutes === "number" && typeof p.km === "number") return p;
+    }catch(e){}
+    return null;
+  }
+  // Tempo/distância casa -> trabalho via OSRM (fluxo livre, sem trânsito).
+  // Cache de 30 minutos; só busca quando relevante (seção, voz, briefing).
+  function ensureRoute(force){
+    if(!routeConfigured()){ routeState = null; return Promise.resolve(null); }
+    const cached = loadRouteCache();
+    if(cached && !force && Date.now() - cached.at < 30 * 60000){
+      routeState = cached; routeError = "";
+      return Promise.resolve(cached);
+    }
+    if(routePromise) return routePromise;
+    routePromise = Promise.all([geocodeAddress(getHomeAddress()), geocodeAddress(getWorkAddress())])
+      .then(function(coords){
+        const a = coords[0], b = coords[1];
+        const c = new AbortController();
+        const t = setTimeout(function(){ c.abort(); }, 8000);
+        return fetch("https://router.project-osrm.org/route/v1/driving/"
+          + a.lon + "," + a.lat + ";" + b.lon + "," + b.lat + "?overview=false", { signal: c.signal })
+          .then(function(r){ clearTimeout(t); return r.json(); });
+      })
+      .then(function(d){
+        const route = d && d.routes && d.routes[0];
+        if(!route) throw new Error("sem rota");
+        const state = {
+          home: getHomeAddress(), work: getWorkAddress(),
+          minutes: Math.max(1, Math.round(route.duration / 60)),
+          km: Math.round(route.distance / 100) / 10,
+          at: Date.now()
+        };
+        routeState = state; routeError = "";
+        try{ localStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify(state)); }catch(e){}
+        renderRoute();
+        return state;
+      })
+      .catch(function(){
+        routeError = "Não consegui calcular o trajeto agora. Confira os endereços em Configurações → Trânsito.";
+        renderRoute();
+        return null;
+      })
+      .then(function(v){ routePromise = null; return v; });
+    return routePromise;
+  }
+  function routeKmText(km){ return String(km).replace(".", ","); }
+  function renderRoute(){
+    const el = document.getElementById("traffic-route");
+    if(!el) return;
+    if(!routeConfigured()){
+      el.innerHTML = "<span class=\"traffic-hint\">Cadastre casa e trabalho em Configurações → Trânsito para ver aqui o tempo estimado do trajeto.</span>";
+      return;
+    }
+    const cached = routeState || loadRouteCache();
+    if(cached){
+      el.innerHTML = "Casa → Trabalho: <span class=\"traffic-est\">~" + cached.minutes + " min (" + routeKmText(cached.km) + " km)</span>"
+        + " <span class=\"traffic-hint\">estimativa sem trânsito ao vivo</span>";
+    } else if(routeError){
+      el.innerHTML = "<span class=\"traffic-hint\">" + esc(routeError) + "</span>";
+    } else {
+      el.innerHTML = "<span class=\"traffic-hint\">Calculando o trajeto casa → trabalho…</span>";
+    }
+  }
+  // Texto do trajeto para o contexto do Gemini/briefing (só com cache fresco).
+  function liveRouteText(){
+    if(!routeConfigured()) return "";
+    const cached = routeState || loadRouteCache();
+    if(!cached || Date.now() - cached.at >= 30 * 60000) return "";
+    return "Trajeto casa até o trabalho: cerca de " + cached.minutes + " minutos, " + routeKmText(cached.km)
+      + " quilômetros — estimativa de fluxo livre, SEM trânsito ao vivo; nunca apresente como condição real do trânsito.";
+  }
+  function initTrafficUI(){
+    const loadBtn = document.getElementById("traffic-load-btn");
+    if(loadBtn) loadBtn.addEventListener("click", function(){
+      loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+    });
+    const locateBtn = document.getElementById("traffic-locate-btn");
+    if(locateBtn) locateBtn.addEventListener("click", locateTraffic);
+    renderRoute();
+    if(routeConfigured()) ensureRoute(false);
+    // Carregamento preguiçoso: o mapa só entra quando a seção aparece na tela.
+    const panel = document.getElementById("traffic-panel");
+    if(panel && "IntersectionObserver" in window){
+      const obs = new IntersectionObserver(function(entries){
+        entries.forEach(function(en){
+          if(en.isIntersecting){
+            if(!document.getElementById("traffic-frame")){
+              loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+            }
+            obs.disconnect();
+          }
+        });
+      }, { rootMargin: "120px" });
+      obs.observe(panel);
+    }
+  }
+  // Comando de trânsito por voz/texto, resolvido localmente (sem Gemini):
+  // abre o mapa ao vivo e, se houver trajeto, fala a estimativa com a ressalva.
+  function handleTrafficCommand(text){
+    const norm = normalize(text).trim();
+    const asks = norm.indexOf("transito") !== -1
+      || norm.indexOf("tempo ate o trabalho") !== -1
+      || norm.indexOf("quanto tempo ate o trabalho") !== -1
+      || norm.indexOf("tempo de trajeto") !== -1
+      || norm.indexOf("como esta o caminho") !== -1;
+    if(!asks) return false;
+    scrollToPanel("traffic-panel");
+    if(!document.getElementById("traffic-frame")){
+      loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+    }
+    function reply(msg){
+      sessionMessages.push({ role: "user", content: text });
+      sessionMessages.push({ role: "assistant", content: msg });
+      setBusy(true);
+      setState("thinking");
+      speak(msg);
+    }
+    if(!routeConfigured()){
+      reply(capAddress() + ", abri o mapa de trânsito ao vivo de " + trafficCenterLabel + " na tela. "
+        + "Se cadastrar casa e trabalho nas configurações, eu falo também o tempo estimado do trajeto.");
+      return true;
+    }
+    setBusy(true);
+    setState("thinking");
+    Promise.race([
+      ensureRoute(false),
+      new Promise(function(res){ setTimeout(function(){ res(null); }, 9000); })
+    ]).then(function(route){
+      if(route){
+        reply(capAddress() + ", casa até o trabalho são cerca de " + route.minutes + " minutos, " + routeKmText(route.km)
+          + " quilômetros, em estimativa sem trânsito ao vivo. O mapa do Waze na tela mostra o trânsito real agora.");
+      } else {
+        reply(capAddress() + ", abri o mapa de trânsito ao vivo na tela, mas não consegui calcular o trajeto agora. "
+          + "Confira os endereços em Configurações, na parte de Trânsito.");
+      }
+    });
+    return true;
+  }
+
+  /* ===================== NOTÍCIAS EM TEMPO REAL =====================
+     Manchetes do Google News (Brasil/mundo) via rss2json, sem chave — uma
+     única busca por ciclo alimenta a seção na tela, o contexto do Gemini e
+     o briefing. Atualiza a cada ~10 minutos com o app aberto/desbloqueado e
+     a aba visível (mesma vigia da autonomia). Em falha, mantém as últimas
+     manchetes com aviso — nunca inventa notícia. Aviso falado de manchete
+     nova é opcional e vem DESLIGADO (Configurações → Autonomia). */
+  const AUTO_NEWS_KEY = "jarvis_auto_news";
+  const NEWS_REFRESH_MS = 600000; // 10 minutos
+  let newsItems = []; // { title, source, link, desc, at }
+  let newsUpdatedAt = 0;
+  let newsError = false;
+  let newsPromise = null;
+  let lastNewsCheck = 0;
+  let lastNewsRenderMin = 0;
+
+  function getAutoNews(){ try{ return localStorage.getItem(AUTO_NEWS_KEY) === "1"; }catch(e){ return false; } }
+  function parseNewsDate(s){
+    if(!s) return 0;
+    let v = String(s).trim();
+    if(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v)) v = v.replace(" ", "T") + "Z"; // rss2json entrega em UTC
+    const t = Date.parse(v);
+    return isNaN(t) ? 0 : t;
+  }
+  function relativeTime(at){
+    if(!at) return "";
+    const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+    if(mins < 1) return "agora";
+    if(mins < 60) return "há " + mins + " min";
+    const hours = Math.round(mins / 60);
+    if(hours < 24) return "há " + hours + (hours === 1 ? " hora" : " horas");
+    const days = Math.round(hours / 24);
+    return "há " + days + (days === 1 ? " dia" : " dias");
+  }
+  function parseNewsItems(items){
+    return (items || []).slice(0, 12).map(function(it){
+      let title = cleanText(it.title);
+      let source = "";
+      const cut = title.lastIndexOf(" - ");
+      if(cut > 0){
+        const suffix = title.slice(cut + 3).trim();
+        if(suffix && suffix.length <= 40){ source = suffix; title = title.slice(0, cut).trim(); }
+      }
+      let desc = cleanText(it.description || it.content || "");
+      desc = desc.replace(/Veja mais manchetes e perspectivas no Google Notícias\.?/gi, "").trim();
+      if(title && desc.toLowerCase().indexOf(title.toLowerCase()) === 0){
+        desc = desc.slice(title.length).replace(/^[-–—|:;\s]+/, "").trim();
+      }
+      if(source && desc.toLowerCase().indexOf(source.toLowerCase()) === 0){
+        desc = desc.slice(source.length).replace(/^[-–—|:;\s]+/, "").trim();
+      }
+      const link = /^https?:\/\//i.test(it.link || "") ? it.link : "";
+      return { title: title.slice(0, 160), source: source, link: link, desc: desc.slice(0, 280), at: parseNewsDate(it.pubDate) };
+    }).filter(function(n){ return n.title; });
+  }
+  function updateLiveNewsContext(){
+    if(!newsItems.length) return;
+    const heads = newsItems.slice(0, 6).map(function(n, i){
+      return (i + 1) + ") " + n.title + (n.source ? " (" + n.source + ")" : "")
+        + (n.desc ? " — " + n.desc : "");
+    });
+    liveNews = "Notícias mais recentes do Brasil e do mundo, com resumo de cada uma: " + heads.join(" | ");
+  }
+  function renderNews(){
+    lastNewsRenderMin = Math.floor(Date.now() / 60000);
+    const list = document.getElementById("news-list");
+    const updated = document.getElementById("news-updated");
+    const warning = document.getElementById("news-warning");
+    if(updated){
+      updated.textContent = newsUpdatedAt
+        ? "atualizado " + relativeTime(newsUpdatedAt)
+        : "carregando…";
+    }
+    if(warning){
+      if(newsError && newsItems.length){
+        warning.style.display = "block";
+        warning.textContent = "Não consegui atualizar agora — mostrando as últimas manchetes recebidas.";
+      } else {
+        warning.style.display = "none";
+        warning.textContent = "";
+      }
+    }
+    if(!list) return;
+    if(!newsItems.length){
+      list.innerHTML = "<div class=\"news-empty\">" + (newsError
+        ? "Não consegui buscar as notícias agora. Toque em atualizar para tentar de novo."
+        : "Buscando as manchetes mais recentes…") + "</div>";
+      return;
+    }
+    list.innerHTML = newsItems.map(function(n){
+      const meta = (n.source ? "<span class=\"news-source\">" + esc(n.source) + "</span>" : "")
+        + (n.source && n.at ? " · " : "") + (n.at ? esc(relativeTime(n.at)) : "");
+      const inner = "<div class=\"news-title\">" + esc(n.title) + "</div>"
+        + (meta ? "<div class=\"news-meta\">" + meta + "</div>" : "");
+      return n.link
+        ? "<a class=\"news-item\" href=\"" + esc(n.link) + "\" target=\"_blank\" rel=\"noopener\">" + inner + "</a>"
+        : "<div class=\"news-item\">" + inner + "</div>";
+    }).join("");
+  }
+  // Uma busca por ciclo: seção + contexto do Gemini + briefing usam o mesmo
+  // resultado. Cache de 10 minutos (antes eram 30), sem chamadas duplicadas.
+  function refreshNews(force){
+    if(newsPromise) return newsPromise;
+    if(!force && newsUpdatedAt && Date.now() - newsUpdatedAt < NEWS_REFRESH_MS){
+      return Promise.resolve(newsItems);
+    }
+    lastNewsCheck = Date.now();
+    const prevTop = newsItems.length ? normalize(newsItems[0].title) : "";
+    const prevTitles = {};
+    newsItems.forEach(function(n){ prevTitles[normalize(n.title)] = true; });
+    newsPromise = new Promise(function(resolve){
+      try{
+        const c = new AbortController();
+        const t = setTimeout(function(){ c.abort(); }, 8000);
+        const feed = encodeURIComponent("https://news.google.com/rss?hl=pt-BR&gl=BR&ceid=BR:pt-419");
+        fetch("https://api.rss2json.com/v1/api.json?rss_url=" + feed, { signal: c.signal })
+          .then(function(r){ clearTimeout(t); return r.json(); })
+          .then(function(d){
+            const parsed = parseNewsItems(d && d.items);
+            if(!parsed.length) throw new Error("sem manchetes");
+            newsItems = parsed;
+            newsUpdatedAt = Date.now();
+            newsError = false;
+            updateLiveNewsContext();
+            renderNews();
+            // Aviso opcional (desligado por padrão): manchete nova virou a
+            // principal. Respeita "Agir sozinha" e a fila de avisos; cada
+            // manchete avisa uma única vez.
+            const top = newsItems[0];
+            if(prevTop && getAutoEnabled() && getAutoNews()
+              && normalize(top.title) !== prevTop && !prevTitles[normalize(top.title)]){
+              announce(capAddress() + ", manchete nova: " + top.title
+                + (top.source ? " (" + top.source + ")" : "") + ".",
+                "news-" + normalize(top.title).slice(0, 90));
+            }
+            resolve(newsItems);
+          })
+          .catch(function(){
+            newsError = true; // mantém as últimas manchetes; nada é inventado
+            renderNews();
+            resolve(newsItems);
+          });
+      }catch(e){
+        newsError = true;
+        renderNews();
+        resolve(newsItems);
+      }
+    }).then(function(v){ newsPromise = null; return v; });
+    return newsPromise;
+  }
+  function initNewsUI(){
+    const btn = document.getElementById("news-refresh-btn");
+    if(btn) btn.addEventListener("click", function(){ refreshNews(true); });
+    renderNews();
+  }
+  // Comando de notícias por voz/texto, resolvido localmente (sem Gemini):
+  // fala as manchetes mais recentes com fonte, só com o que a fonte retornou.
+  function handleNewsCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    let topic = "";
+    const topicMatch = norm.match(/^(?:jarvis[, ]+)?(?:noticias?|manchetes?)\s+(?:sobre|de|do|da)\s+(.+)$/);
+    const asks = !!topicMatch
+      || /^(?:jarvis[, ]+)?(?:quais sao |me fala |me conta |mostra |quero |me da )?(?:as )?(?:ultimas )?noticias$/.test(norm)
+      || /^(?:jarvis[, ]+)?(?:as )?manchetes$/.test(norm)
+      || norm.indexOf("o que aconteceu") !== -1
+      || norm.indexOf("ultimas noticias") !== -1;
+    if(!asks) return false;
+    if(topicMatch) topic = topicMatch[1].trim();
+    scrollToPanel("news-panel");
+    setBusy(true);
+    setState("thinking");
+    function reply(msg){
+      sessionMessages.push({ role: "user", content: text });
+      sessionMessages.push({ role: "assistant", content: msg });
+      speak(msg);
+    }
+    refreshNews(false).then(function(items){
+      if(topic){
+        const found = items.filter(function(n){
+          return normalize(n.title + " " + n.desc).indexOf(topic) !== -1;
+        }).slice(0, 3);
+        if(!found.length){
+          reply(capAddress() + ", não achei notícia sobre " + topic + " nas manchetes atuais.");
+          return;
+        }
+        reply(capAddress() + ", sobre " + topic + ": " + found.map(function(n){
+          return n.title + (n.source ? ", segundo " + n.source : "");
+        }).join(". ") + ".");
+        return;
+      }
+      if(!items.length){
+        reply(capAddress() + ", não consegui buscar as notícias agora. Tente de novo em instantes.");
+        return;
+      }
+      const top = items.slice(0, 4);
+      reply(capAddress() + ", as manchetes mais recentes: " + top.map(function(n, i){
+        return (i + 1) + ", " + n.title + (n.source ? ", segundo " + n.source : "");
+      }).join(". ") + ".");
+    });
+    return true;
+  }
+
   /* ===================== BOOT / ATIVAÇÃO ===================== */
   let appInitialized = false; // true depois que o app abre (ativação ou desbloqueio)
   window.addEventListener("load", function(){
@@ -1071,6 +1520,29 @@
       try{ localStorage.setItem(AUTO_MEETING_KEY, this.checked ? "1" : "0"); }catch(e){}
       cloudSaveSettings();
     });
+    document.getElementById("auto-news-input").addEventListener("change", function(){
+      try{ localStorage.setItem(AUTO_NEWS_KEY, this.checked ? "1" : "0"); }catch(e){}
+      cloudSaveSettings();
+    });
+    // Trânsito: endereços de casa/trabalho sincronizam como as outras
+    // configurações; ao mudar, o trajeto é recalculado.
+    ["home-address-input", "work-address-input"].forEach(function(id){
+      const input = document.getElementById(id);
+      if(!input) return;
+      input.addEventListener("change", function(){
+        const v = this.value.trim();
+        const key = id === "home-address-input" ? HOME_ADDRESS_KEY : WORK_ADDRESS_KEY;
+        try{
+          if(v) localStorage.setItem(key, v);
+          else localStorage.removeItem(key);
+        }catch(e){}
+        routeState = null; routeError = "";
+        try{ localStorage.removeItem(ROUTE_CACHE_KEY); }catch(e){}
+        renderRoute();
+        if(routeConfigured()) ensureRoute(true);
+        cloudSaveSettings();
+      });
+    });
     applyAdminMode();
 
     initVoices();
@@ -1078,12 +1550,13 @@
     startRecognition();
     renderGraph();
     initAgentsUI();
+    initTrafficUI();
+    initNewsUI();
     cloudLoadNotes();
     cloudLoadSettings();
     refreshWeather();
     setInterval(refreshWeather, 600000);
-    refreshNews();
-    setInterval(refreshNews, 1800000);
+    refreshNews(false); // depois, a vigia da autonomia atualiza a cada ~10 min
     startAutonomy();
   }
 
@@ -1956,7 +2429,8 @@
       ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice(),
       lockEnabled: getLockEnabled(), lockStyle: getLockStyle(),
       autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
-      autoMail: getAutoMail(), autoMeeting: getAutoMeeting()
+      autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
+      homeAddress: getHomeAddress(), workAddress: getWorkAddress()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
       // nuvem (ficam só no celular)
     };
@@ -2017,6 +2491,24 @@
     if(typeof s.autoMeeting === "boolean"){
       try{ localStorage.setItem(AUTO_MEETING_KEY, s.autoMeeting ? "1" : "0"); }catch(e){}
     }
+    if(typeof s.autoNews === "boolean"){
+      try{ localStorage.setItem(AUTO_NEWS_KEY, s.autoNews ? "1" : "0"); }catch(e){}
+    }
+    if(typeof s.homeAddress === "string"){
+      try{
+        if(s.homeAddress.trim()) localStorage.setItem(HOME_ADDRESS_KEY, s.homeAddress.trim());
+        else localStorage.removeItem(HOME_ADDRESS_KEY);
+      }catch(e){}
+    }
+    if(typeof s.workAddress === "string"){
+      try{
+        if(s.workAddress.trim()) localStorage.setItem(WORK_ADDRESS_KEY, s.workAddress.trim());
+        else localStorage.removeItem(WORK_ADDRESS_KEY);
+      }catch(e){}
+    }
+    routeState = null;
+    renderRoute();
+    if(routeConfigured()) ensureRoute(false);
     syncSettingsModal();
     if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
   }
@@ -2117,6 +2609,12 @@
     if(autoMailI) autoMailI.checked = getAutoMail();
     const autoMeetingI = document.getElementById("auto-meeting-input");
     if(autoMeetingI) autoMeetingI.checked = getAutoMeeting();
+    const autoNewsI = document.getElementById("auto-news-input");
+    if(autoNewsI) autoNewsI.checked = getAutoNews();
+    const homeAddrI = document.getElementById("home-address-input");
+    if(homeAddrI) homeAddrI.value = getHomeAddress();
+    const workAddrI = document.getElementById("work-address-input");
+    if(workAddrI) workAddrI.value = getWorkAddress();
     const lockPinI = document.getElementById("lock-pin-input");
     if(lockPinI) lockPinI.value = "";
     updateLockPinStatus();
@@ -2350,34 +2848,9 @@
     }catch(e){}
   }
 
-  let liveNews = ""; // notícias do dia com resumo (Brasil/mundo), atualizadas a cada 30 min
+  let liveNews = ""; // manchetes recentes com resumo (Brasil/mundo), cache de 10 min — ver refreshNews no módulo de notícias
   function cleanText(s){
     return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
-  }
-  function refreshNews(){
-    try{
-      const c = new AbortController();
-      const t = setTimeout(function(){ c.abort(); }, 6000);
-      const feed = encodeURIComponent("https://news.google.com/rss?hl=pt-BR&gl=BR&ceid=BR:pt-419");
-      fetch("https://api.rss2json.com/v1/api.json?rss_url=" + feed, { signal: c.signal })
-        .then(function(r){ clearTimeout(t); return r.json(); })
-        .then(function(d){
-          const items = (d && d.items) || [];
-          if(!items.length) return;
-          const heads = items.slice(0, 6).map(function(it, i){
-            const title = cleanText(it.title).slice(0, 110);
-            let desc = cleanText(it.description || it.content || "");
-            desc = desc.replace(/Veja mais manchetes e perspectivas no Google Notícias\.?/gi, "").trim();
-            if(title && desc.toLowerCase().indexOf(title.toLowerCase()) === 0){
-              desc = desc.slice(title.length).replace(/^[-–—|:;\s]+/, "").trim();
-            }
-            desc = desc.slice(0, 280);
-            return (i + 1) + ") " + title + (desc ? " — " + desc : "");
-          });
-          liveNews = "Notícias de hoje, com resumo de cada uma: " + heads.join(" | ");
-        })
-        .catch(function(){ /* sem notícias por enquanto; a resposta segue normal */ });
-    }catch(e){}
   }
 
   /* ===================== CONTA GOOGLE (Gmail + Agenda, só leitura) ===================== */
@@ -2660,6 +3133,7 @@
       + ", " + now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
     const live = "CONTEXTO AO VIVO — use estes dados para responder perguntas sobre data, hora, clima e notícias: agora é " + nowStr
       + ". " + (liveWeather || "Clima ao vivo indisponível no momento.")
+      + (liveRouteText() ? " " + liveRouteText() : "")
       + (liveNews ? " " + liveNews : "")
       + (liveGoogle ? " " + liveGoogle : "")
       + (liveMarket ? " " + liveMarket : "")
@@ -2683,7 +3157,7 @@
     // vencimentos. Nunca inventa agenda, e-mail, conta, valor ou data.
     if(briefingMode){
       briefingMode = false;
-      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 10 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; ';
+      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 10 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; se o contexto trouxer o tempo estimado do trajeto casa até o trabalho, mencione-o deixando claro que é uma estimativa sem trânsito ao vivo; ';
       if(liveGoogle){
         brief += 'os compromissos de hoje, usando apenas os DADOS DO GOOGLE; a triagem dos e-mails: diga quantos e-mails não lidos há no total, quantos deles precisam de atenção e por quê, nomeando o remetente e o assunto dos mais importantes (por exemplo cobranças, prazos, mensagens pessoais ou de trabalho), sem listar os e-mails comuns ou promocionais; se houver possíveis contas ou vencimentos nos dados, avise quais são, com valor e data de vencimento apenas quando constarem no assunto ou no trecho do e-mail; as tarefas pendentes, se houver; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas, valores, datas de vencimento ou mensagens além dos dados informados.';
       } else {
@@ -2724,6 +3198,11 @@
     // Comandos do quadro de agentes são resolvidos localmente,
     // mesmo sem chave do Gemini.
     if(handleAgentCommand(text)){ briefingMode = false; triageMode = false; return; }
+
+    // Trânsito e notícias também são locais (mapa ao vivo / manchetes da
+    // fonte), mesmo sem chave do Gemini — nunca inventam condição/manchete.
+    if(!briefingMode && handleTrafficCommand(text)){ triageMode = false; return; }
+    if(!briefingMode && handleNewsCommand(text)){ triageMode = false; return; }
 
     const key = localStorage.getItem("gemini_key");
     if(!key){
@@ -2769,6 +3248,10 @@
     if(contactQuery && googleConnected()) jobs.push(fetchContacts(contactQuery));
     if(needsMarket) jobs.push(fetchMarket());
     if(needsHN) jobs.push(fetchHackerNews());
+    // Briefing com trajeto cadastrado: busca a estimativa (cache de 30 min)
+    // antes de responder, para ela mencionar na fala da manhã.
+    if(briefingMode && routeConfigured()) jobs.push(ensureRoute(false));
+    if(briefingMode) jobs.push(refreshNews(false)); // manchetes frescas no briefing
     if(jobs.length){
       Promise.all(jobs).then(function(){ callGemini(key); });
     } else {

@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.4 · REBUILD</div>
+    <div class="boot-version">v1.5 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -126,6 +126,44 @@
         <button id="agent-task-add-btn">Adicionar</button>
       </div>
       <div id="agents-board" class="agents-board"></div>
+    </div>
+
+    <!-- ===== TRÂNSITO ===== -->
+    <div class="brain-panel traffic-panel" id="traffic-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🚗 TRÂNSITO</div>
+          <div class="brain-sub">mapa ao vivo do Waze — diga "como está o trânsito"</div>
+        </div>
+        <div class="brain-right">
+          <span id="traffic-status" class="brain-count">São Paulo</span>
+        </div>
+      </div>
+      <div id="traffic-route" class="traffic-route"></div>
+      <div class="traffic-actions">
+        <button id="traffic-locate-btn" class="btn">Usar minha localização</button>
+        <a id="traffic-open-waze" class="btn traffic-open" href="https://www.waze.com/live-map" target="_blank" rel="noopener">Abrir no Waze</a>
+      </div>
+      <div id="traffic-map-wrap" class="traffic-map-wrap">
+        <button id="traffic-load-btn" class="traffic-load">Carregar mapa ao vivo</button>
+      </div>
+      <div class="traffic-note">O mapa mostra o trânsito real, ao vivo. O tempo de trajeto casa → trabalho, quando cadastrado, é uma estimativa de fluxo livre (sem trânsito) — confira a condição real no mapa.</div>
+    </div>
+
+    <!-- ===== NOTÍCIAS ===== -->
+    <div class="brain-panel news-panel" id="news-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">📰 NOTÍCIAS</div>
+          <div class="brain-sub">manchetes do Brasil e do mundo, atualizadas a cada 10 minutos — diga "últimas notícias"</div>
+        </div>
+        <div class="brain-right">
+          <span id="news-updated" class="brain-count">carregando…</span>
+          <button id="news-refresh-btn" class="icon-btn" title="Atualizar notícias">↻</button>
+        </div>
+      </div>
+      <div id="news-list" class="news-list"></div>
+      <div id="news-warning" class="news-warning" style="display:none"></div>
     </div>
 
     <div id="auto-toast" role="status"></div>
@@ -294,8 +332,15 @@
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
           <input id="auto-meeting-input" type="checkbox" style="width:auto"> Avisar reunião próxima
         </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="auto-news-input" type="checkbox" style="width:auto"> Avisar manchete nova
+        </label>
       </div>
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada: briefing da manhã automático no horário escolhido (uma vez por dia), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro.</div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada: briefing da manhã automático no horário escolhido (uma vez por dia), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias.</div>
+      <label>Trânsito — trajeto casa → trabalho (opcional)</label>
+      <input id="home-address-input" type="text" maxlength="140" placeholder="Endereço de casa" autocomplete="off">
+      <input id="work-address-input" type="text" maxlength="140" placeholder="Endereço do trabalho" autocomplete="off" style="margin-top:8px">
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com os dois endereços, a seção Trânsito e o briefing mostram o tempo estimado do trajeto (estimativa de fluxo livre, sem trânsito ao vivo — o mapa do Waze mostra a condição real). Os endereços sincronizam com a sua nuvem, como as outras configurações. Sua localização em tempo real nunca é salva nem sincronizada: ela só centra o mapa neste aparelho.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -323,6 +368,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.4"></script>
+<script src="app.js?v=1.5"></script>
 </body>
 </html>

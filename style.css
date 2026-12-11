@@ -520,3 +520,42 @@
     .agent-progress span{animation:none; width:100%;}
     #auto-toast{transition:none;}
   }
+
+  /* ============ TRÂNSITO ============ */
+  .traffic-panel{margin-top:22px;}
+  .traffic-route{font-size:.86rem; line-height:1.5; margin-top:8px; color:var(--text);}
+  .traffic-route:empty{display:none;}
+  .traffic-route .traffic-est{color:var(--accent); font-weight:600;}
+  .traffic-route .traffic-hint{color:var(--dim); font-size:.74rem;}
+  .traffic-actions{display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;}
+  .traffic-open{text-decoration:none; display:inline-flex; align-items:center;}
+  .traffic-map-wrap{
+    margin-top:12px; border:1px solid var(--panel-border); border-radius:10px;
+    overflow:hidden; background:rgba(8,16,28,.45); min-height:120px;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .traffic-map-wrap iframe{width:100%; height:380px; border:0; display:block;}
+  .traffic-load{
+    background:transparent; border:1px solid var(--panel-border); color:var(--accent);
+    padding:14px 22px; border-radius:8px; cursor:pointer; font-size:.85rem; margin:26px 12px;
+  }
+  .traffic-load:hover{border-color:var(--accent);}
+  .traffic-note{color:var(--dim); font-size:.72rem; line-height:1.5; margin-top:10px;}
+  @media (max-width:640px){
+    .traffic-map-wrap iframe{height:320px;}
+  }
+
+  /* ============ NOTÍCIAS ============ */
+  .news-panel{margin-top:22px;}
+  .news-list{margin-top:8px;}
+  .news-item{
+    display:block; text-decoration:none; color:var(--text);
+    padding:10px 4px; border-bottom:1px solid var(--panel-border);
+  }
+  .news-item:last-child{border-bottom:none;}
+  .news-item:hover .news-title{color:var(--accent);}
+  .news-title{font-size:.88rem; line-height:1.4;}
+  .news-meta{color:var(--dim); font-size:.7rem; font-family:var(--mono); margin-top:3px; letter-spacing:.04em;}
+  .news-meta .news-source{color:var(--accent);}
+  .news-empty{color:var(--dim); font-size:.8rem; padding:10px 4px; line-height:1.5;}
+  .news-warning{color:#ffb347; font-size:.72rem; margin-top:10px; line-height:1.5;}
