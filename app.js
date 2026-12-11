@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1304,7 +1304,8 @@
   const ROUTE_CACHE_KEY = "jarvis_route_cache";
   const SP_CENTER = { lat: -23.5505, lon: -46.6333 };
   let trafficMapLoaded = false;
-  let trafficExpanded = false;
+  let trafficMapUrl = "";
+  let trafficModalOpen = false;
   let trafficCenterLabel = "São Paulo";
   let routeState = null; // { minutes, km, at } do trajeto estimado
   let routeError = "";
@@ -1342,28 +1343,42 @@
       // Se o mapa não carregar (rede/bloqueio), avisa com caminho alternativo.
       frame.addEventListener("load", function(){ trafficMapLoaded = true; });
     }
+    const url = wazeEmbedUrl(lat, lon, zoom);
+    if(trafficMapUrl === url && frame.src) return; // já carregado: reabrir não recarrega
+    trafficMapUrl = url;
     trafficMapLoaded = false;
-    frame.src = wazeEmbedUrl(lat, lon, zoom);
+    frame.src = url;
     setTimeout(function(){
       if(!trafficMapLoaded){
         setTrafficStatus(trafficCenterLabel + " · se o mapa não aparecer, toque em Abrir no Waze");
       }
     }, 12000);
   }
-  // Cartão recolhível: recolhido mostra só o resumo do trajeto; expandido
-  // abre o mapa ao vivo (carregado preguiçosamente só na primeira expansão
-  // e mantido ao recolher, para não recarregar à toa). O estado lembra na
-  // sessão; ao abrir a Jarvis, o padrão é recolhido.
-  function setTrafficExpanded(open){
-    trafficExpanded = !!open;
-    const panel = document.getElementById("traffic-panel");
-    if(panel) panel.classList.toggle("expanded", trafficExpanded);
-    const toggle = document.getElementById("traffic-toggle-btn");
-    if(toggle) toggle.setAttribute("aria-expanded", trafficExpanded ? "true" : "false");
-    try{ sessionStorage.setItem("jarvis_traffic_expanded", trafficExpanded ? "1" : "0"); }catch(e){}
-    if(trafficExpanded && !document.getElementById("traffic-frame")){
+  // O Trânsito mora no briefing (cartão em partes, com o mapa dentro dele).
+  // Fora do briefing, o comando de voz abre este painel temporário com o
+  // mapa ao vivo, carregado preguiçosamente e mantido ao fechar para
+  // reabrir sem recarregar. Nada de trânsito solto na tela principal e
+  // nenhum estado expandido lembrado entre aberturas.
+  function openTrafficModal(){
+    try{ sessionStorage.removeItem("jarvis_traffic_expanded"); }catch(e){}
+    const modal = document.getElementById("traffic-modal");
+    if(!modal) return;
+    trafficModalOpen = true;
+    modal.style.display = "flex";
+    document.body.style.overflow = "hidden";
+    renderRoute();
+    if(routeConfigured()) ensureRoute(false);
+    if(!document.getElementById("traffic-frame")){
       loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
     }
+    const closeBtn = document.getElementById("traffic-close-btn");
+    if(closeBtn) closeBtn.focus();
+  }
+  function closeTrafficModal(){
+    const modal = document.getElementById("traffic-modal");
+    trafficModalOpen = false;
+    if(modal) modal.style.display = "none";
+    document.body.style.overflow = "";
   }
   function locateTraffic(){
     if(!navigator.geolocation){
@@ -1456,6 +1471,7 @@
   function routeKmText(km){ return String(km).replace(".", ","); }
   function renderRoute(){
     const el = document.getElementById("traffic-route");
+    try{ renderLiveCards(); }catch(e){}
     if(!el) return;
     if(!routeConfigured()){
       el.innerHTML = "<span class=\"traffic-hint\">Mapa ao vivo de " + esc(trafficCenterLabel)
@@ -1481,18 +1497,21 @@
       + " quilômetros — estimativa de fluxo livre, SEM trânsito ao vivo; nunca apresente como condição real do trânsito.";
   }
   function initTrafficUI(){
-    const toggle = document.getElementById("traffic-toggle-btn");
-    if(toggle) toggle.addEventListener("click", function(){
-      setTrafficExpanded(!trafficExpanded);
+    // Limpa o estado expandido da versão antiga: trânsito só no briefing.
+    try{ sessionStorage.removeItem("jarvis_traffic_expanded"); }catch(e){}
+    const closeBtn = document.getElementById("traffic-close-btn");
+    if(closeBtn) closeBtn.addEventListener("click", closeTrafficModal);
+    const modal = document.getElementById("traffic-modal");
+    if(modal) modal.addEventListener("click", function(ev){
+      if(ev.target === modal) closeTrafficModal();
+    });
+    document.addEventListener("keydown", function(ev){
+      if(ev.key === "Escape" && trafficModalOpen) closeTrafficModal();
     });
     const locateBtn = document.getElementById("traffic-locate-btn");
     if(locateBtn) locateBtn.addEventListener("click", locateTraffic);
     renderRoute();
     if(routeConfigured()) ensureRoute(false);
-    // Padrão recolhido ao abrir; se ele expandiu nesta sessão, lembra.
-    let remembered = false;
-    try{ remembered = sessionStorage.getItem("jarvis_traffic_expanded") === "1"; }catch(e){}
-    if(remembered) setTrafficExpanded(true);
   }
   // Comando de trânsito por voz/texto, resolvido localmente (sem Gemini):
   // abre o mapa ao vivo e, se houver trajeto, fala a estimativa com a ressalva.
@@ -1504,8 +1523,7 @@
       || norm.indexOf("tempo de trajeto") !== -1
       || norm.indexOf("como esta o caminho") !== -1;
     if(!asks) return false;
-    setTrafficExpanded(true);
-    scrollToPanel("traffic-panel");
+    openTrafficModal();
     function reply(msg){
       sessionMessages.push({ role: "user", content: text });
       sessionMessages.push({ role: "assistant", content: msg });
@@ -1526,12 +1544,162 @@
     ]).then(function(route){
       if(route){
         reply(capAddress() + ", casa até o trabalho são cerca de " + route.minutes + " minutos, " + routeKmText(route.km)
-          + " quilômetros, em estimativa sem trânsito ao vivo. O mapa do Waze na tela mostra o trânsito real agora.");
+          + " quilômetros, em estimativa sem trânsito ao vivo. O mapa do Waze aberto na tela mostra o trânsito real agora.");
       } else {
         reply(capAddress() + ", abri o mapa de trânsito ao vivo na tela, mas não consegui calcular o trajeto agora. "
           + "Confira os endereços em Configurações, na parte de Trânsito.");
       }
     });
+    return true;
+  }
+
+  /* ===================== CÂMERAS DE TRÂNSITO (área própria) =====================
+     Imagens públicas das câmeras da CET-SP (capital), servidas em
+     cameras.cetsp.com.br/Cams/{id}/1.jpg — fonte oficial da Companhia de
+     Engenharia de Tráfego, sem chave. As câmeras das rodovias estaduais
+     são do DER-SP (link oficial na área). Área recolhida por padrão;
+     expandida, as imagens atualizam a cada 30 segundos enquanto estiver
+     visível. Imagem que falhar vira "indisponível" — nunca imagem velha
+     apresentada como ao vivo. */
+  const TRAFFIC_CAMERAS = [
+    { id: 200, name: "Av. Brig. Faria Lima x Rua Jerônimo da Veiga" },
+    { id: 31, name: "Av. Brig. Faria Lima x Av. Pres. Juscelino Kubitschek" },
+    { id: 220, name: "Av. Cidade Jardim x Av. Nove de Julho" },
+    { id: 224, name: "Av. Ibirapuera x Rua Ipê" },
+    { id: 222, name: "Rua Hélio Pellegrino x Rua Diogo Jácome" },
+    { id: 180, name: "Rua da Consolação x Rua Caio Prado" }
+  ];
+  let camerasOpen = false;
+  let camerasTimer = null;
+  let cameraModalId = null;
+
+  function cameraImgUrl(id){
+    return "https://cameras.cetsp.com.br/Cams/" + id + "/1.jpg?t=" + Date.now();
+  }
+  function cameraTimeText(){
+    return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  function refreshCameraImages(){
+    if(!camerasOpen || document.hidden || lockVisible) return;
+    TRAFFIC_CAMERAS.forEach(function(cam){
+      const img = document.getElementById("camera-img-" + cam.id);
+      if(img) img.src = cameraImgUrl(cam.id);
+    });
+    if(cameraModalId){
+      const big = document.getElementById("camera-modal-img");
+      if(big) big.src = cameraImgUrl(cameraModalId);
+    }
+  }
+  function renderCameras(){
+    const grid = document.getElementById("cameras-grid");
+    if(!grid || grid.children.length) return;
+    grid.innerHTML = TRAFFIC_CAMERAS.map(function(cam){
+      return '<button type="button" class="camera-item" data-camera-id="' + cam.id + '" title="Ampliar câmera">'
+        + '<span class="camera-imgwrap"><img id="camera-img-' + cam.id + '" alt="Câmera de trânsito da CET-SP: ' + esc(cam.name) + '" loading="lazy">'
+        + '<span class="camera-unavailable" id="camera-unavailable-' + cam.id + '" style="display:none">Imagem indisponível agora</span></span>'
+        + '<span class="camera-name">' + esc(cam.name) + "</span>"
+        + '<span class="camera-meta" id="camera-meta-' + cam.id + '">CET-SP · carregando…</span>'
+        + "</button>";
+    }).join("");
+    TRAFFIC_CAMERAS.forEach(function(cam){
+      const img = document.getElementById("camera-img-" + cam.id);
+      const meta = document.getElementById("camera-meta-" + cam.id);
+      const un = document.getElementById("camera-unavailable-" + cam.id);
+      if(img){
+        img.addEventListener("load", function(){
+          if(un) un.style.display = "none";
+          img.style.visibility = "visible";
+          if(meta) meta.textContent = "CET-SP · imagem das " + cameraTimeText();
+        });
+        img.addEventListener("error", function(){
+          img.style.visibility = "hidden";
+          if(un) un.style.display = "flex";
+          if(meta) meta.textContent = "CET-SP · sem imagem às " + cameraTimeText();
+        });
+      }
+    });
+    grid.querySelectorAll("[data-camera-id]").forEach(function(el){
+      el.addEventListener("click", function(){
+        openCameraModal(parseInt(el.getAttribute("data-camera-id"), 10));
+      });
+    });
+  }
+  function setCamerasOpen(open){
+    camerasOpen = !!open;
+    const body = document.getElementById("cameras-body");
+    const toggle = document.getElementById("cameras-toggle");
+    if(body) body.style.display = camerasOpen ? "block" : "none";
+    if(toggle){
+      toggle.setAttribute("aria-expanded", camerasOpen ? "true" : "false");
+      toggle.classList.toggle("open", camerasOpen);
+    }
+    if(camerasTimer){ clearInterval(camerasTimer); camerasTimer = null; }
+    if(camerasOpen){
+      renderCameras();
+      refreshCameraImages();
+      camerasTimer = setInterval(refreshCameraImages, 30000);
+    }
+  }
+  function openCameraModal(id){
+    const cam = TRAFFIC_CAMERAS.find(function(c){ return c.id === id; });
+    if(!cam) return;
+    cameraModalId = id;
+    const modal = document.getElementById("camera-modal");
+    const title = document.getElementById("camera-modal-title");
+    const img = document.getElementById("camera-modal-img");
+    const note = document.getElementById("camera-modal-note");
+    if(title) title.textContent = "📷 " + cam.name;
+    if(img){ img.alt = "Câmera de trânsito da CET-SP: " + cam.name; img.src = cameraImgUrl(id); }
+    if(note) note.textContent = "Imagem pública da CET-SP, atualizada a cada 30 segundos com esta janela aberta. Última busca às " + cameraTimeText() + ".";
+    if(modal) modal.style.display = "flex";
+    document.body.style.overflow = "hidden";
+  }
+  function closeCameraModal(){
+    cameraModalId = null;
+    const modal = document.getElementById("camera-modal");
+    if(modal) modal.style.display = "none";
+    if(!trafficModalOpen) document.body.style.overflow = "";
+  }
+  function initCamerasUI(){
+    const toggle = document.getElementById("cameras-toggle");
+    if(toggle) toggle.addEventListener("click", function(){ setCamerasOpen(!camerasOpen); });
+    const closeBtn = document.getElementById("camera-close-btn");
+    if(closeBtn) closeBtn.addEventListener("click", closeCameraModal);
+    const modal = document.getElementById("camera-modal");
+    if(modal) modal.addEventListener("click", function(ev){
+      if(ev.target === modal) closeCameraModal();
+    });
+    document.addEventListener("keydown", function(ev){
+      if(ev.key === "Escape" && cameraModalId) closeCameraModal();
+    });
+    const big = document.getElementById("camera-modal-img");
+    if(big){
+      big.addEventListener("load", function(){
+        const note = document.getElementById("camera-modal-note");
+        if(note) note.textContent = "Imagem pública da CET-SP, atualizada a cada 30 segundos com esta janela aberta. Imagem das " + cameraTimeText() + ".";
+      });
+      big.addEventListener("error", function(){
+        const note = document.getElementById("camera-modal-note");
+        if(note) note.textContent = "Imagem indisponível agora na fonte da CET-SP. Tente de novo em instantes.";
+      });
+    }
+  }
+  // "Câmeras de trânsito" / "câmeras do Detran": abre a área própria e
+  // fala o que está mostrando, sem inventar condição da via.
+  function handleCamerasCommand(text){
+    const norm = normalize(text);
+    if(norm.indexOf("camera") === -1 && norm.indexOf("detran") === -1) return false;
+    setCamerasOpen(true);
+    scrollToPanel("cameras-panel");
+    const msg = capAddress() + ", abri as câmeras de trânsito. São imagens públicas da CET-SP nas vias da capital: "
+      + TRAFFIC_CAMERAS.map(function(c){ return c.name; }).join("; ")
+      + ". Elas atualizam a cada 30 segundos aqui na tela, e tocando numa câmera você amplia. "
+      + "As câmeras das rodovias estaduais ficam no link do DER-SP, logo abaixo das imagens.";
+    sessionMessages.push({ role: "user", content: text });
+    sessionMessages.push({ role: "assistant", content: msg });
+    setBusy(true);
+    setState("speaking");
+    speak(msg);
     return true;
   }
 
@@ -1768,6 +1936,7 @@
     list.push({ label: greeting, cmd: greeting });
     // Comandos locais: funcionam mesmo sem chave
     list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
+    list.push({ label: "Câmeras de trânsito", cmd: "Câmeras de trânsito" });
     list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
     list.push({ label: "Minhas tarefas", cmd: "Minhas tarefas" });
     list.push({ label: "O que você está pensando", cmd: "O que você está pensando" });
@@ -1845,7 +2014,7 @@
     if(document.hidden || lockVisible || !appInitialized) return true;
     if(busy || awaitingCommand) return true; // falando, processando ou ouvindo
     // Modal aberto (configurações, nota, admin): não trocar atrás dele
-    const modals = ["settings-modal", "note-modal", "admin-modal"];
+    const modals = ["settings-modal", "note-modal", "admin-modal", "traffic-modal", "camera-modal"];
     for(let i = 0; i < modals.length; i++){
       const m = document.getElementById(modals[i]);
       if(m && m.style.display === "flex") return true;
@@ -2698,6 +2867,7 @@
     renderThoughts();
     cloudLoadBrain();
     initTrafficUI();
+    initCamerasUI();
     initNewsUI();
     cloudLoadNotes();
     cloudLoadSettings();
@@ -5014,18 +5184,37 @@
       });
     }
 
-    // Trânsito estimado (só com endereços cadastrados e estimativa fresca)
+    // Trânsito: cartão dentro do briefing (fora da tela principal).
+    // Com endereços e estimativa fresca, fala o trajeto rotulado como
+    // estimativa; sem endereços, o cartão mostra o mapa de São Paulo e
+    // o convite para cadastrar — sem inventar tempo nenhum.
     if(routeConfigured()){
       const route = routeState || loadRouteCache();
       if(route && Date.now() - route.at < 30 * 60000){
         parts.push({
           id: "transito", title: "Trânsito", icon: "🚗",
           speech: "De casa até o trabalho, cerca de " + route.minutes + " minutos, "
-            + routeKmText(route.km) + " quilômetros. É uma estimativa sem trânsito ao vivo; o mapa do Waze, no cartão de Trânsito, mostra a condição real.",
+            + routeKmText(route.km) + " quilômetros. É uma estimativa sem trânsito ao vivo; o mapa do Waze, aqui no cartão de Trânsito do briefing, mostra a condição real.",
           lines: ["Casa → Trabalho: ~" + route.minutes + " min (" + routeKmText(route.km) + " km)",
-            "Estimativa sem trânsito ao vivo — condição real no mapa do Waze"]
+            "Estimativa sem trânsito ao vivo — condição real no mapa do Waze, aqui no cartão"]
+        });
+      } else {
+        parts.push({
+          id: "transito", title: "Trânsito", icon: "🚗",
+          speech: "No trânsito, não consegui estimar o trajeto agora, " + CONFIG.address
+            + ". O mapa ao vivo está aqui no cartão de Trânsito do briefing.",
+          lines: ["Não consegui estimar o trajeto agora",
+            "Mapa ao vivo do Waze aqui no cartão"]
         });
       }
+    } else {
+      parts.push({
+        id: "transito", title: "Trânsito", icon: "🚗",
+        speech: "No trânsito, o mapa ao vivo de São Paulo está aqui no cartão do briefing. "
+          + "Cadastre casa e trabalho em Configurações, na parte de Trânsito, e eu passo a falar o tempo estimado do trajeto.",
+        lines: ["Mapa ao vivo de São Paulo (Waze), aqui no cartão",
+          "Cadastre casa e trabalho em Configurações → Trânsito para ouvir o tempo estimado"]
+      });
     }
 
     // Notícias (3 manchetes com fonte)
@@ -5093,12 +5282,90 @@
     if(!panel || !cards) return;
     panel.style.display = "block";
     cards.innerHTML = parts.filter(function(p){ return p.lines.length; }).map(function(p){
+      let extra = "";
+      if(p.id === "transito"){
+        // Mapa ao vivo dentro do próprio cartão do briefing: só carrega
+        // quando ele toca em "Ver mapa ao vivo" (preguiçoso, sem travar
+        // o briefing nem gastar dados à toa).
+        extra = '<div class="briefing-traffic">'
+          + '<div class="traffic-actions">'
+          + '<button type="button" class="btn" id="briefing-traffic-toggle">Ver mapa ao vivo</button>'
+          + '<button type="button" class="btn" id="briefing-traffic-locate" style="display:none">Usar minha localização</button>'
+          + '<a class="btn traffic-open" id="briefing-traffic-open" href="https://www.waze.com/live-map" target="_blank" rel="noopener">Abrir no Waze</a>'
+          + "</div>"
+          + '<div class="traffic-hint briefing-traffic-status" id="briefing-traffic-status"></div>'
+          + '<div class="traffic-map-wrap briefing-traffic-wrap" id="briefing-traffic-wrap" style="display:none"></div>'
+          + "</div>";
+      }
       return '<div class="briefing-card" id="briefing-card-' + p.id + '">'
         + '<div class="briefing-card-head"><span>' + p.icon + " " + esc(p.title) + '</span>'
         + '<span class="briefing-card-check">✓</span></div>'
         + p.lines.map(function(l){ return '<div class="briefing-card-line">' + esc(l) + "</div>"; }).join("")
+        + extra
         + "</div>";
     }).join("");
+    wireBriefingTraffic();
+  }
+  // Mapa do Waze dentro do cartão de Trânsito do briefing.
+  let briefingTrafficLabel = "São Paulo";
+  function loadBriefingTrafficMap(lat, lon, zoom, label){
+    const wrap = document.getElementById("briefing-traffic-wrap");
+    if(!wrap) return;
+    briefingTrafficLabel = label || briefingTrafficLabel;
+    const status = document.getElementById("briefing-traffic-status");
+    if(status) status.textContent = "Mapa ao vivo · " + briefingTrafficLabel;
+    const open = document.getElementById("briefing-traffic-open");
+    if(open) open.href = "https://www.waze.com/live-map?lat=" + encodeURIComponent(lat) + "&lng=" + encodeURIComponent(lon) + "&zoom=" + (zoom || 12);
+    let frame = document.getElementById("briefing-traffic-frame");
+    if(!frame){
+      wrap.innerHTML = "";
+      frame = document.createElement("iframe");
+      frame.id = "briefing-traffic-frame";
+      frame.title = "Mapa de trânsito ao vivo do Waze";
+      frame.setAttribute("loading", "lazy");
+      frame.setAttribute("allowfullscreen", "");
+      wrap.appendChild(frame);
+    }
+    const url = wazeEmbedUrl(lat, lon, zoom);
+    if(frame.getAttribute("data-url") !== url){
+      frame.setAttribute("data-url", url);
+      frame.src = url;
+    }
+  }
+  function wireBriefingTraffic(){
+    const toggle = document.getElementById("briefing-traffic-toggle");
+    const wrap = document.getElementById("briefing-traffic-wrap");
+    const locate = document.getElementById("briefing-traffic-locate");
+    if(!toggle || !wrap) return;
+    toggle.addEventListener("click", function(){
+      const open = wrap.style.display !== "none";
+      if(open){
+        wrap.style.display = "none";
+        toggle.textContent = "Ver mapa ao vivo";
+        if(locate) locate.style.display = "none";
+        return;
+      }
+      wrap.style.display = "flex";
+      toggle.textContent = "Fechar mapa";
+      if(locate) locate.style.display = "";
+      if(!document.getElementById("briefing-traffic-frame")){
+        loadBriefingTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+      }
+    });
+    if(locate) locate.addEventListener("click", function(){
+      const status = document.getElementById("briefing-traffic-status");
+      if(!navigator.geolocation){
+        if(status) status.textContent = "Localização não disponível neste aparelho";
+        return;
+      }
+      if(status) status.textContent = "Buscando sua localização…";
+      navigator.geolocation.getCurrentPosition(function(pos){
+        // Só centra o mapa neste aparelho: não é salva nem sincronizada.
+        loadBriefingTrafficMap(pos.coords.latitude, pos.coords.longitude, 13, "Sua localização");
+      }, function(){
+        if(status) status.textContent = "Não consegui sua localização — mapa segue em " + briefingTrafficLabel;
+      }, { timeout: 10000, maximumAge: 60000 });
+    });
   }
   function setBriefingStatus(text){
     const el = document.getElementById("briefing-status");
@@ -5335,6 +5602,7 @@
 
     // Trânsito e notícias também são locais (mapa ao vivo / manchetes da
     // fonte), mesmo sem chave do Gemini — nunca inventam condição/manchete.
+    if(handleCamerasCommand(text)){ triageMode = false; return; }
     if(handleTrafficCommand(text)){ triageMode = false; return; }
     if(handleNewsCommand(text)){ triageMode = false; return; }
 

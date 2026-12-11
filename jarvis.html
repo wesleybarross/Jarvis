@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.0 · REBUILD</div>
+    <div class="boot-version">v3.1 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -178,33 +178,6 @@
       <div id="brain-thoughts" class="thoughts-list"></div>
     </div>
 
-    <!-- ===== TRÂNSITO (cartão recolhível) ===== -->
-    <div class="brain-panel traffic-panel traffic-card" id="traffic-panel">
-      <button type="button" class="traffic-card-head" id="traffic-toggle-btn" aria-expanded="false" aria-controls="traffic-body">
-        <span class="traffic-card-main">
-          <span class="brain-title">🚗 TRÂNSITO</span>
-          <span class="brain-sub">mapa ao vivo do Waze — toque para abrir ou diga "como está o trânsito"</span>
-          <span id="traffic-route" class="traffic-route"></span>
-        </span>
-        <span class="brain-right traffic-card-right">
-          <span id="traffic-status" class="brain-count">São Paulo</span>
-          <span class="traffic-chevron" aria-hidden="true">▾</span>
-        </span>
-      </button>
-      <div class="traffic-body" id="traffic-body">
-        <div class="traffic-body-inner">
-          <div class="traffic-actions">
-            <button id="traffic-locate-btn" class="btn">Usar minha localização</button>
-            <a id="traffic-open-waze" class="btn traffic-open" href="https://www.waze.com/live-map" target="_blank" rel="noopener">Abrir no Waze</a>
-          </div>
-          <div id="traffic-map-wrap" class="traffic-map-wrap">
-            <div class="traffic-load">Carregando mapa ao vivo…</div>
-          </div>
-          <div class="traffic-note">O mapa mostra o trânsito real, ao vivo. O tempo de trajeto casa → trabalho, quando cadastrado, é uma estimativa de fluxo livre (sem trânsito) — confira a condição real no mapa.</div>
-        </div>
-      </div>
-    </div>
-
     <!-- ===== NOTÍCIAS ===== -->
     <div class="brain-panel news-panel" id="news-panel">
       <div class="brain-top">
@@ -223,8 +196,69 @@
 
     <div id="auto-toast" role="status"></div>
 
+    <!-- ===== CÂMERAS DE TRÂNSITO (área própria, recolhida) ===== -->
+    <div class="brain-panel cameras-panel" id="cameras-panel">
+      <button type="button" class="cameras-toggle" id="cameras-toggle" aria-expanded="false" aria-controls="cameras-body">
+        <span>
+          <span class="brain-title">📷 CÂMERAS DE TRÂNSITO</span>
+          <span class="brain-sub">imagens públicas da CET-SP nas vias da capital — toque para abrir ou diga "câmeras de trânsito"</span>
+        </span>
+        <span class="cameras-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="cameras-body" style="display:none">
+        <div id="cameras-grid" class="cameras-grid"></div>
+        <div class="cameras-links">
+          <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Câmeras CET-SP (capital)</a>
+          <a class="btn traffic-open" href="https://dersp.der.sp.gov.br/WebSite/Servicos/ServicosOnline/CondicaoRodovias.aspx" target="_blank" rel="noopener">Câmeras DER-SP (rodovias)</a>
+        </div>
+        <div class="traffic-note">Imagens públicas da CET-SP, atualizadas a cada 30 segundos enquanto esta área estiver aberta. Toque numa câmera para ampliar. As câmeras das rodovias estaduais ficam no DER-SP (link acima). Em acidentes graves, a CET pode retirar imagens do ar temporariamente.</div>
+      </div>
+    </div>
+
     <!-- ===== RODAPÉ ===== -->
     <footer id="site-footer">© 2026 Wesley Barros — Todos os direitos reservados</footer>
+  </div>
+
+  <!-- ===== TRÂNSITO (painel temporário do comando de voz; no briefing ele é cartão) ===== -->
+  <div id="traffic-modal" role="dialog" aria-modal="true" aria-label="Mapa de trânsito ao vivo">
+    <div class="traffic-modal-box">
+      <div class="traffic-modal-head">
+        <div>
+          <div class="brain-title">🚗 TRÂNSITO</div>
+          <div class="brain-sub">mapa ao vivo do Waze</div>
+        </div>
+        <div class="brain-right">
+          <span id="traffic-status" class="brain-count">São Paulo</span>
+          <button id="traffic-close-btn" class="icon-btn" title="Fechar trânsito" aria-label="Fechar trânsito">✕</button>
+        </div>
+      </div>
+      <div id="traffic-route" class="traffic-route"></div>
+      <div class="traffic-actions">
+        <button id="traffic-locate-btn" class="btn">Usar minha localização</button>
+        <a id="traffic-open-waze" class="btn traffic-open" href="https://www.waze.com/live-map" target="_blank" rel="noopener">Abrir no Waze</a>
+      </div>
+      <div id="traffic-map-wrap" class="traffic-map-wrap">
+        <div class="traffic-load">Carregando mapa ao vivo…</div>
+      </div>
+      <div class="traffic-note">O mapa mostra o trânsito real, ao vivo. O tempo de trajeto casa → trabalho, quando cadastrado, é uma estimativa de fluxo livre (sem trânsito) — confira a condição real no mapa.</div>
+    </div>
+  </div>
+
+  <!-- ===== CÂMERA AMPLIADA ===== -->
+  <div id="camera-modal" role="dialog" aria-modal="true" aria-label="Câmera de trânsito ampliada">
+    <div class="traffic-modal-box camera-modal-box">
+      <div class="traffic-modal-head">
+        <div>
+          <div class="brain-title" id="camera-modal-title">📷 CÂMERA</div>
+          <div class="brain-sub" id="camera-modal-sub">imagem pública da CET-SP</div>
+        </div>
+        <div class="brain-right">
+          <button id="camera-close-btn" class="icon-btn" title="Fechar câmera" aria-label="Fechar câmera">✕</button>
+        </div>
+      </div>
+      <div class="camera-modal-imgwrap"><img id="camera-modal-img" alt=""></div>
+      <div class="traffic-note" id="camera-modal-note"></div>
+    </div>
   </div>
 
   <!-- ===== MODAL DE NOTA ===== -->
@@ -416,7 +450,7 @@
       <label>Trânsito — trajeto casa → trabalho (opcional)</label>
       <input id="home-address-input" type="text" maxlength="140" placeholder="Endereço de casa" autocomplete="off">
       <input id="work-address-input" type="text" maxlength="140" placeholder="Endereço do trabalho" autocomplete="off" style="margin-top:8px">
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com os dois endereços, o cartão de Trânsito e o briefing mostram o tempo estimado do trajeto (estimativa de fluxo livre, sem trânsito ao vivo — o mapa do Waze mostra a condição real). Os endereços sincronizam com a sua nuvem, como as outras configurações. Sua localização em tempo real nunca é salva nem sincronizada: ela só centra o mapa neste aparelho.</div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com os dois endereços, o cartão de Trânsito do briefing mostra o tempo estimado do trajeto (estimativa de fluxo livre, sem trânsito ao vivo — o mapa do Waze mostra a condição real). Os endereços sincronizam com a sua nuvem, como as outras configurações. Sua localização em tempo real nunca é salva nem sincronizada: ela só centra o mapa neste aparelho.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -444,6 +478,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.0"></script>
+<script src="app.js?v=3.1"></script>
 </body>
 </html>

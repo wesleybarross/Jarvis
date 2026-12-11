@@ -570,51 +570,40 @@
     #auto-toast{transition:none;}
   }
 
-  /* ============ TRÂNSITO (cartão recolhível) ============ */
-  .traffic-panel{margin-top:22px;}
-  .traffic-card{padding:6px 18px;}
-  .traffic-card-head{
-    display:flex; align-items:center; justify-content:space-between; gap:12px;
-    width:100%; background:transparent; border:none; color:var(--text);
-    font-family:var(--sans); text-align:left; cursor:pointer; padding:10px 0;
+  /* ============ TRÂNSITO (cartão pequeno + mapa em painel sobreposto) ============ */
+  #traffic-modal{
+    position:fixed; inset:0; background:rgba(2,5,10,.78); backdrop-filter:blur(3px);
+    display:none; align-items:center; justify-content:center; z-index:210; padding:14px;
   }
-  .traffic-card-main{display:flex; flex-direction:column; min-width:0;}
-  .traffic-card-right{flex:none;}
-  .traffic-chevron{
-    color:var(--accent); font-size:1rem; line-height:1;
-    transition:transform .35s ease;
+  .traffic-modal-box{
+    background:#0a1220; border:1px solid var(--panel-border); border-radius:14px;
+    width:100%; max-width:860px; height:min(92dvh, 860px); padding:16px 18px;
+    display:flex; flex-direction:column; box-shadow:0 0 34px color-mix(in srgb, var(--accent) 18%, transparent);
   }
-  .traffic-card.expanded .traffic-chevron{transform:rotate(180deg);}
-  .traffic-body{
-    display:grid; grid-template-rows:0fr;
-    transition:grid-template-rows .4s ease;
+  .traffic-modal-head{
+    display:flex; align-items:flex-start; justify-content:space-between; gap:12px;
   }
-  .traffic-card.expanded .traffic-body{grid-template-rows:1fr;}
-  .traffic-body-inner{overflow:hidden; min-height:0;}
-  .traffic-card.expanded .traffic-body-inner{padding-bottom:14px;}
-  .traffic-route{font-size:.86rem; line-height:1.5; margin-top:6px; color:var(--text);}
+  .traffic-route{font-size:.86rem; line-height:1.5; margin-top:8px; color:var(--text);}
   .traffic-route:empty{display:none;}
   .traffic-route .traffic-est{color:var(--accent); font-weight:600;}
   .traffic-route .traffic-hint{color:var(--dim); font-size:.74rem;}
-  .traffic-actions{display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;}
+  .traffic-actions{display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;}
   .traffic-open{text-decoration:none; display:inline-flex; align-items:center;}
   .traffic-map-wrap{
     margin-top:12px; border:1px solid var(--panel-border); border-radius:10px;
-    overflow:hidden; background:rgba(8,16,28,.45); min-height:120px;
+    overflow:hidden; background:rgba(8,16,28,.45); flex:1; min-height:300px;
     display:flex; align-items:center; justify-content:center;
   }
-  .traffic-map-wrap iframe{width:100%; height:380px; border:0; display:block;}
+  .traffic-map-wrap iframe{width:100%; height:100%; min-height:300px; border:0; display:block;}
   .traffic-load{
     color:var(--dim); font-size:.85rem; margin:26px 12px; text-align:center;
   }
   .traffic-note{color:var(--dim); font-size:.72rem; line-height:1.5; margin-top:10px;}
   @media (max-width:640px){
-    .traffic-map-wrap iframe{height:320px;}
-    .traffic-card{padding:6px 14px;}
-  }
-  @media (prefers-reduced-motion: reduce){
-    .traffic-body{transition:none;}
-    .traffic-chevron{transition:none;}
+    #traffic-modal{padding:8px;}
+    .traffic-modal-box{height:96dvh; padding:14px;}
+    .traffic-map-wrap{min-height:260px;}
+    .traffic-map-wrap iframe{min-height:260px;}
   }
 
   /* ============ NOTÍCIAS ============ */
@@ -748,4 +737,62 @@
     .orb.voice-active{transform:none;}
     .live-card{transition:none;}
     .live-card:hover{transform:none;}
+  }
+
+  /* ============ TRÂNSITO NO BRIEFING + CÂMERAS (área própria) ============ */
+  .briefing-traffic{margin-top:10px;}
+  .briefing-traffic .traffic-actions{margin-top:0;}
+  .briefing-traffic-status{margin-top:8px;}
+  .briefing-traffic-wrap{min-height:240px; margin-top:10px;}
+  .briefing-traffic-wrap iframe{min-height:240px;}
+  .cameras-panel{margin-top:22px;}
+  .cameras-toggle{
+    width:100%; display:flex; align-items:flex-start; justify-content:space-between; gap:12px;
+    background:none; border:none; padding:0; cursor:pointer; text-align:left; color:var(--text);
+    font-family:var(--sans);
+  }
+  .cameras-toggle .brain-title{display:block;}
+  .cameras-toggle .brain-sub{display:block; margin-top:3px;}
+  .cameras-chevron{color:var(--accent); font-size:1rem; transition:transform .25s ease; flex:none; margin-top:2px;}
+  .cameras-toggle.open .cameras-chevron{transform:rotate(180deg);}
+  .cameras-grid{
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+    gap:12px; margin-top:14px;
+  }
+  .camera-item{
+    text-align:left; background:rgba(8,16,28,.45); border:1px solid var(--panel-border);
+    border-radius:10px; padding:8px; cursor:pointer; color:var(--text);
+    font-family:var(--sans); display:flex; flex-direction:column; gap:6px;
+    transition:border-color .2s ease;
+  }
+  .camera-item:hover{border-color:var(--accent);}
+  .camera-imgwrap{
+    position:relative; display:block; aspect-ratio:16/10; border-radius:7px;
+    overflow:hidden; background:rgba(8,16,28,.7);
+  }
+  .camera-imgwrap img{width:100%; height:100%; object-fit:cover; display:block;}
+  .camera-unavailable{
+    position:absolute; inset:0; align-items:center; justify-content:center;
+    color:var(--dim); font-size:.78rem; text-align:center; padding:10px;
+  }
+  .camera-name{font-size:.8rem; font-weight:600; line-height:1.35;}
+  .camera-meta{font-size:.68rem; color:var(--dim); font-family:var(--mono); letter-spacing:.03em;}
+  .cameras-links{display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;}
+  #camera-modal{
+    position:fixed; inset:0; background:rgba(2,5,10,.82); backdrop-filter:blur(3px);
+    display:none; align-items:center; justify-content:center; z-index:220; padding:14px;
+  }
+  .camera-modal-box{height:auto; max-height:94dvh;}
+  .camera-modal-imgwrap{
+    margin-top:12px; border:1px solid var(--panel-border); border-radius:10px;
+    overflow:hidden; background:rgba(8,16,28,.6);
+  }
+  .camera-modal-imgwrap img{width:100%; display:block;}
+  @media (max-width:640px){
+    .cameras-grid{grid-template-columns:1fr;}
+    #camera-modal{padding:8px;}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .cameras-chevron{transition:none;}
+    .camera-item{transition:none;}
   }
