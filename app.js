@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.6"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1293,6 +1293,165 @@
     return true;
   }
 
+  /* ===================== SUGESTÕES ROTATIVAS DE COMANDO =====================
+     Chip "Experimente: ..." abaixo dos botões Falar/Bom dia/Interromper
+     (que ficam como estão), trocando de sugestão a cada ~7 segundos.
+     O repertório é montado localmente, sem rede, a partir do que ela
+     realmente sabe fazer e do momento: horário do dia, Google conectado
+     ou não, chave do Gemini presente ou não e o quadro de tarefas.
+     Tocar executa o comando pelo mesmo caminho da voz/texto
+     (processCommand); sugestões com "..." só preenchem o campo de texto
+     para ele completar. A rotação pausa com a aba oculta, atrás da tela
+     de desbloqueio/ativação, com modal aberto e enquanto ela estiver
+     falando, ouvindo ou processando. Com prefers-reduced-motion a troca
+     é simples, sem animação (ver style.css). */
+  const SUGGESTION_ROTATE_MS = 7000;
+  let suggestionQueue = [];   // saco embaralhado de rótulos ainda não mostrados
+  let suggestionCurrent = null;
+  let suggestionLastSwap = 0;
+  let suggestionsStarted = false;
+
+  function buildSuggestions(){
+    const list = [];
+    let hasKey = false;
+    try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
+    const google = googleConnected();
+    const hour = new Date().getHours();
+    // Briefing conforme o horário (precisa da chave do Gemini)
+    if(hasKey){
+      if(hour >= 5 && hour < 12) list.push({ label: "Bom dia", cmd: "Bom dia" });
+      else list.push({ label: "Resumo do dia", cmd: "Resumo do dia" });
+    }
+    // Comandos locais: funcionam mesmo sem chave
+    list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
+    list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
+    list.push({ label: "Minhas tarefas", cmd: "Minhas tarefas" });
+    list.push({ label: "Adiciona tarefa: …", fill: "Adiciona tarefa: " });
+    // Quadro de agentes: título real da primeira tarefa da fila
+    const fila = tasksByStatus("fila");
+    if(fila.length){
+      list.push({ label: "Executa a tarefa " + fila[0].title, cmd: "Executa a tarefa " + fila[0].title });
+    }
+    if(tasksByStatus("executando").length){
+      list.push({ label: "O que está executando", cmd: "O que está executando" });
+    }
+    if(hasKey){
+      list.push({ label: "Como está o clima em São Paulo?", cmd: "Como está o clima em São Paulo?" });
+      list.push({ label: "Cotação do dólar", cmd: "Cotação do dólar" });
+      list.push({ label: "Como está o Ibovespa", cmd: "Como está o Ibovespa" });
+      list.push({ label: "Novidades do Hacker News", cmd: "Novidades do Hacker News" });
+      if(google){
+        list.push({ label: "Meus e-mails", cmd: "Meus e-mails" });
+        list.push({ label: "Algum boleto?", cmd: "Algum boleto?" });
+        list.push({ label: "Minha agenda de hoje", cmd: "Minha agenda de hoje" });
+        list.push({ label: "Contato de …", fill: "Contato de " });
+      }
+    }
+    // Sem Google/chave: sugerir o caminho de configuração em vez de
+    // comando que vai falhar
+    if(!google) list.push({ label: "Conectar o Google", action: "settings" });
+    if(!hasKey) list.push({ label: "Configurar a chave do Gemini", action: "key" });
+    return list;
+  }
+
+  function nextSuggestion(){
+    const pool = buildSuggestions();
+    if(!pool.length) return null;
+    const byLabel = {};
+    pool.forEach(function(s){ byLabel[s.label] = s; });
+    // Descarta da fila o que saiu do repertório (contexto mudou)
+    suggestionQueue = suggestionQueue.filter(function(label){ return byLabel[label]; });
+    if(!suggestionQueue.length){
+      suggestionQueue = pool.map(function(s){ return s.label; });
+      // Embaralha (Fisher-Yates)
+      for(let i = suggestionQueue.length - 1; i > 0; i--){
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = suggestionQueue[i]; suggestionQueue[i] = suggestionQueue[j]; suggestionQueue[j] = tmp;
+      }
+    }
+    // Nunca repetir a mesma em sequência, se houver alternativa
+    if(suggestionCurrent && suggestionQueue.length > 1 && suggestionQueue[0] === suggestionCurrent.label){
+      suggestionQueue.push(suggestionQueue.shift());
+    }
+    return byLabel[suggestionQueue.shift()];
+  }
+
+  function showSuggestion(sug){
+    const chip = document.getElementById("suggestion-chip");
+    const txt = document.getElementById("suggestion-text");
+    if(!chip || !txt || !sug) return;
+    suggestionCurrent = sug;
+    suggestionLastSwap = Date.now();
+    const apply = function(){
+      txt.textContent = "“" + sug.label + "”";
+      chip.title = sug.fill ? "Toque para completar o comando" : "Toque para executar: " + sug.label;
+      chip.classList.remove("swap-out");
+    };
+    let reduced = false;
+    try{ reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){}
+    if(reduced || !txt.textContent){ apply(); return; }
+    chip.classList.add("swap-out");
+    setTimeout(apply, 250);
+  }
+
+  function suggestionRotationPaused(){
+    if(document.hidden || lockVisible || !appInitialized) return true;
+    if(busy || awaitingCommand) return true; // falando, processando ou ouvindo
+    // Modal aberto (configurações, nota, admin): não trocar atrás dele
+    const modals = ["settings-modal", "note-modal", "admin-modal"];
+    for(let i = 0; i < modals.length; i++){
+      const m = document.getElementById(modals[i]);
+      if(m && m.style.display === "flex") return true;
+    }
+    return false;
+  }
+
+  function runSuggestion(){
+    const sug = suggestionCurrent;
+    if(!sug) return;
+    if(sug.fill){
+      const input = document.getElementById("text-input");
+      if(input){
+        input.value = sug.fill;
+        input.focus();
+        try{ input.setSelectionRange(input.value.length, input.value.length); }catch(e){}
+      }
+    } else if(sug.action === "settings"){
+      // Configurações ficam atrás da área do administrador
+      if(isAdmin) openSettingsModal(); else openAdminModal();
+    } else if(sug.action === "key"){
+      if(isAdmin){
+        const keyInput = document.getElementById("api-key-input");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        if(keyInput) setTimeout(function(){ keyInput.focus(); }, 350);
+      } else {
+        openAdminModal();
+      }
+    } else if(sug.cmd){
+      if(busy) return; // já está falando/processando: não empilhar comando
+      processCommand(sug.cmd);
+    }
+    // Ao executar uma sugestão, mostrar outra em seguida
+    const next = nextSuggestion();
+    if(next) showSuggestion(next);
+  }
+
+  function initSuggestions(){
+    if(suggestionsStarted) return;
+    const chip = document.getElementById("suggestion-chip");
+    if(!chip) return;
+    suggestionsStarted = true;
+    chip.addEventListener("click", runSuggestion);
+    const first = nextSuggestion();
+    if(first) showSuggestion(first);
+    setInterval(function(){
+      if(suggestionRotationPaused()) return;
+      if(Date.now() - suggestionLastSwap < SUGGESTION_ROTATE_MS) return;
+      const next = nextSuggestion();
+      if(next) showSuggestion(next);
+    }, 1000);
+  }
+
   /* ===================== BOOT / ATIVAÇÃO ===================== */
   let appInitialized = false; // true depois que o app abre (ativação ou desbloqueio)
   window.addEventListener("load", function(){
@@ -1557,6 +1716,7 @@
     refreshWeather();
     setInterval(refreshWeather, 600000);
     refreshNews(false); // depois, a vigia da autonomia atualiza a cada ~10 min
+    initSuggestions();
     startAutonomy();
   }
 

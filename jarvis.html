@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.5 · REBUILD</div>
+    <div class="boot-version">v1.6 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -81,6 +81,13 @@
         <button id="mic-btn">🎙️ Falar</button>
         <button id="briefing-btn">☀️ Bom dia</button>
         <button id="stop-btn">⏹️ Interromper</button>
+      </div>
+
+      <div class="suggestion-row">
+        <button id="suggestion-chip" type="button" title="Toque para executar a sugestão">
+          <span class="suggestion-label">Experimente</span>
+          <span id="suggestion-text"></span>
+        </button>
       </div>
 
       <div class="text-input-row">
@@ -368,6 +375,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.5"></script>
+<script src="app.js?v=1.6"></script>
 </body>
 </html>
