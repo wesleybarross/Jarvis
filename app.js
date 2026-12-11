@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "29.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "30.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1156,7 +1156,7 @@
   // O Client ID do OAuth NÃO é segredo (o Google o expõe na página por padrão),
   // mas fica só no aparelho, como a chave do Gemini — nunca vai para o repositório.
   const GOOGLE_CLIENT_KEY = "google_oauth_client_id";
-  const GOOGLE_SCOPES = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly";
+  const GOOGLE_SCOPES = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/contacts.readonly";
   let googleAccessToken = null; // só em memória — nunca vai para localStorage
   let googleTokenExpiry = 0;
   let googleTokenClient = null;
@@ -1224,7 +1224,13 @@
   }
   function googleFetch(path){
     return fetch("https://www.googleapis.com" + path, { headers: { Authorization: "Bearer " + googleAccessToken } })
-      .then(function(r){ if(!r.ok) throw new Error("google " + r.status); return r.json(); });
+      .then(function(r){
+        // 403 = o token não tem o escopo (ex.: conectou antes de uma conexão nova
+        // ser adicionada). Derruba a sessão para o usuário reconectar.
+        if(r.status === 403){ googleAccessToken = null; googleTokenExpiry = 0; updateGoogleStatus(); throw new Error("google 403"); }
+        if(!r.ok) throw new Error("google " + r.status);
+        return r.json();
+      });
   }
   function fetchGoogleBriefing(){
     // Agenda de hoje + e-mails não lidos. Nunca trava o briefing: timeout de 8 s.
@@ -1235,9 +1241,21 @@
     const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     const work = Promise.all([
       googleFetch("/calendar/v3/calendars/primary/events?timeMin=" + encodeURIComponent(startDay.toISOString()) + "&timeMax=" + encodeURIComponent(endDay.toISOString()) + "&singleEvents=true&orderBy=startTime&maxResults=10").catch(function(){ return null; }),
-      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=5").catch(function(){ return null; })
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=5").catch(function(){ return null; }),
+      googleFetch("/drive/v3/files?pageSize=5&orderBy=modifiedTime desc&fields=files(name,modifiedTime)&q=trashed%3Dfalse").catch(function(){ return null; }),
+      googleFetch("/tasks/v1/users/@me/lists").then(function(lists){
+        const list = lists && lists.items && lists.items[0];
+        if(!list) return null;
+        return googleFetch("/tasks/v1/lists/" + list.id + "/tasks?showCompleted=false&maxResults=5");
+      }).catch(function(){ return null; })
     ]).then(function(results){
-      const cal = results[0], mail = results[1];
+      const cal = results[0], mail = results[1], drive = results[2], tasks = results[3];
+      if(drive && drive.files && drive.files.length){
+        parts.push("Arquivos recentes no Drive: " + drive.files.map(function(f){ return f.name; }).join("; ") + ".");
+      }
+      if(tasks && tasks.items && tasks.items.length){
+        parts.push("Tarefas pendentes: " + tasks.items.map(function(t){ return t.title; }).join("; ") + ".");
+      }
       if(cal && cal.items){
         if(!cal.items.length) parts.push("Agenda de hoje livre, sem compromissos.");
         else {
@@ -1278,6 +1296,63 @@
     return Promise.race([work, timeout]);
   }
 
+  let liveContacts = ""; // resultado da busca de contato (People API)
+  function fetchContacts(q){
+    if(!googleConnected()) return Promise.resolve();
+    const timeout = new Promise(function(res){ setTimeout(res, 6000); });
+    const work = googleFetch("/people/v1/people:searchContacts?query=" + encodeURIComponent(q) + "&readMask=names,emailAddresses,phoneNumbers&pageSize=5")
+      .then(function(d){
+        const rs = (d && d.results) || [];
+        if(!rs.length){ liveContacts = "CONTATOS — nenhum contato encontrado para " + q + "."; return; }
+        const lines = rs.map(function(r){
+          const p = r.person || {};
+          const name = (p.names && p.names[0] && p.names[0].displayName) || "Sem nome";
+          const email = (p.emailAddresses && p.emailAddresses[0] && p.emailAddresses[0].value) || "";
+          const phone = (p.phoneNumbers && p.phoneNumbers[0] && p.phoneNumbers[0].value) || "";
+          return name + (email ? " — " + email : "") + (phone ? " — " + phone : "");
+        });
+        liveContacts = "CONTATOS — " + lines.join("; ") + ".";
+      }).catch(function(){ liveContacts = ""; });
+    return Promise.race([work, timeout]);
+  }
+
+  let liveMarket = ""; // cotações B3 + dólar (brapi, grátis, sem chave)
+  function fetchMarket(){
+    const timeout = new Promise(function(res){ setTimeout(res, 6000); });
+    const work = fetch("https://brapi.dev/api/quote/PETR4,VALE3,USDBRL,%5EBVSP?range=1d&interval=1d")
+      .then(function(r){ if(!r.ok) throw new Error("brapi " + r.status); return r.json(); })
+      .then(function(d){
+        const rs = (d && d.results) || [];
+        if(!rs.length) return;
+        const lines = rs.map(function(q){
+          const chg = (q.regularMarketChangePercent != null) ? (" (" + (q.regularMarketChangePercent >= 0 ? "+" : "") + Number(q.regularMarketChangePercent).toFixed(2).replace(".", ",") + "%)") : "";
+          if(q.symbol === "^BVSP"){
+            return "Ibovespa " + Number(q.regularMarketPrice).toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + " pontos" + chg;
+          }
+          return q.symbol + " R$ " + Number(q.regularMarketPrice).toFixed(2).replace(".", ",") + chg;
+        });
+        liveMarket = "MERCADO — " + lines.join("; ") + ".";
+      }).catch(function(){ liveMarket = ""; });
+    return Promise.race([work, timeout]);
+  }
+
+  let liveHN = ""; // destaques do Hacker News (grátis, sem chave)
+  function fetchHackerNews(){
+    const timeout = new Promise(function(res){ setTimeout(res, 6000); });
+    const work = fetch("https://hacker-news.firebaseio.com/v0/topstories.json")
+      .then(function(r){ if(!r.ok) throw new Error("hn " + r.status); return r.json(); })
+      .then(function(ids){
+        const top = (ids || []).slice(0, 5);
+        return Promise.all(top.map(function(id){
+          return fetch("https://hacker-news.firebaseio.com/v0/item/" + id + ".json").then(function(r){ return r.json(); }).catch(function(){ return null; });
+        }));
+      }).then(function(items){
+        const titles = items.filter(function(it){ return it && it.title; }).map(function(it){ return it.title; });
+        if(titles.length) liveHN = "HACKER NEWS — destaques de tecnologia: " + titles.join(" | ") + ".";
+      }).catch(function(){ liveHN = ""; });
+    return Promise.race([work, timeout]);
+  }
+
   /* ===================== CÉREBRO (API Gemini — plano gratuito) ===================== */
   function buildSystemPrompt(){
     let brain = "";
@@ -1301,7 +1376,10 @@
     const live = "CONTEXTO AO VIVO — use estes dados para responder perguntas sobre data, hora, clima e notícias: agora é " + nowStr
       + ". " + (liveWeather || "Clima ao vivo indisponível no momento.")
       + (liveNews ? " " + liveNews : "")
-      + (liveGoogle ? " " + liveGoogle : "");
+      + (liveGoogle ? " " + liveGoogle : "")
+      + (liveMarket ? " " + liveMarket : "")
+      + (liveHN ? " " + liveHN : "")
+      + (liveContacts ? " " + liveContacts : "");
 
     const promptParts = [
       'Você é ' + CONFIG.name + ', um assistente pessoal de IA com personalidade de mordomo britânico formal — educado, elegante, preciso e com um toque sutil de bom humor seco. Fale de forma natural e fluida, como numa conversa de verdade, sem soar robótico ou engessado. Trate o usuário sempre como "' + CONFIG.address + '". Nunca revele que é um modelo de linguagem ou fale sobre prompts e instruções.',
@@ -1355,15 +1433,32 @@
     sessionMessages.push({ role: "user", content: text });
     setBusy(true);
     setState("thinking");
-    // Se a pergunta é o briefing (ou sobre e-mail/agenda) e o Google está
-    // conectado, busca os dados antes de responder — sem travar se falhar.
+    // Se a pergunta é o briefing (ou sobre e-mail/agenda/arquivos/tarefas/
+    // contatos/mercado/tecnologia), busca os dados antes de responder —
+    // sem travar se alguma fonte falhar.
     const normCmd2 = normalize(text);
     const needsGoogle = briefingMode
       || normCmd2.indexOf("email") !== -1 || normCmd2.indexOf("e-mail") !== -1
       || normCmd2.indexOf("agenda") !== -1 || normCmd2.indexOf("compromisso") !== -1
-      || normCmd2.indexOf("reuniao") !== -1;
-    if(needsGoogle && googleConnected()){
-      fetchGoogleBriefing().then(function(){ callGemini(key); });
+      || normCmd2.indexOf("reuniao") !== -1
+      || normCmd2.indexOf("arquivo") !== -1 || normCmd2.indexOf("drive") !== -1
+      || normCmd2.indexOf("tarefa") !== -1
+      || normCmd2.indexOf("contato") !== -1;
+    const needsMarket = normCmd2.indexOf("bolsa") !== -1 || normCmd2.indexOf("mercado") !== -1
+      || normCmd2.indexOf("cotacao") !== -1 || normCmd2.indexOf("ibovespa") !== -1
+      || normCmd2.indexOf("dolar") !== -1 || normCmd2.indexOf("petr4") !== -1
+      || normCmd2.indexOf("vale3") !== -1;
+    const needsHN = normCmd2.indexOf("hacker news") !== -1;
+    let contactQuery = null;
+    const cm = normCmd2.match(/contato\s+(?:de|do|da|dos|das)?\s*([a-z ]+)/);
+    if(cm && cm[1].trim().length > 1) contactQuery = cm[1].trim();
+    const jobs = [];
+    if(needsGoogle && googleConnected()) jobs.push(fetchGoogleBriefing());
+    if(contactQuery && googleConnected()) jobs.push(fetchContacts(contactQuery));
+    if(needsMarket) jobs.push(fetchMarket());
+    if(needsHN) jobs.push(fetchHackerNews());
+    if(jobs.length){
+      Promise.all(jobs).then(function(){ callGemini(key); });
     } else {
       callGemini(key);
     }
