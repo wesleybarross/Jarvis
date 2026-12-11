@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=24">
+<link rel="stylesheet" href="style.css?v=25">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.5 · REBUILD</div>
+    <div class="boot-version">v3.6 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -256,7 +256,12 @@
         <div class="globe-stage" id="globe-stage">
           <canvas id="worldcam-globe" aria-label="Globo interativo com pontos de câmeras pelo mundo"></canvas>
           <div class="globe-hud globe-hud-top"><span class="globe-dot-live"></span><span id="globe-status">CÂMERAS CONECTADAS</span></div>
-          <div class="globe-hud globe-hud-bottom" id="globe-place">Arraste para girar · toque num ponto para voar até lá</div>
+          <div class="globe-hud globe-hud-bottom" id="globe-place">Arraste para girar · toque numa cidade para abrir a câmera</div>
+          <div class="globe-controls" aria-label="Controles do globo">
+            <button type="button" id="globe-zoom-out" title="Afastar o globo" aria-label="Afastar o globo">−</button>
+            <button type="button" id="globe-zoom-in" title="Aproximar o globo" aria-label="Aproximar o globo">+</button>
+            <button type="button" id="globe-fullscreen" title="Globo em tela cheia" aria-label="Globo em tela cheia">⛶</button>
+          </div>
         </div>
         <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada a cada 30 segundos.</div>
         <div class="worldcam-search-row">
@@ -273,6 +278,7 @@
             <span class="camera-unavailable" id="worldcam-viewer-unavailable" style="display:none">Imagem indisponível agora</span>
           </div>
           <div id="worldcam-viewer-meta" class="camera-meta"></div>
+          <div id="worldcam-viewer-switch" class="worldcam-switch" aria-label="Câmeras desta cidade"></div>
         </div>
         <details class="cet-details" id="cet-details">
           <summary>📷 Câmeras de São Paulo · CET-SP</summary>
@@ -600,6 +606,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.5"></script>
+<script src="app.js?v=3.6"></script>
 </body>
 </html>

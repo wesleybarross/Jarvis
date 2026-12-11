@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.6"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1610,7 +1610,9 @@
   const globe = {
     raf: null, lambda: 35, phi: -18, dragging: false, lastX: 0, lastY: 0,
     moved: 0, fly: null, land: null, landDots: null, d3ready: false,
-    loading: null, lastTs: 0, resumeAt: 0
+    loading: null, lastTs: 0, resumeAt: 0, zoom: 1, zoomTarget: 1,
+    pointers: {}, pinchDist: 0, downAt: 0, downX: 0, downY: 0,
+    highlightCity: null, highlightUntil: 0, lastTapAt: 0, lastTapX: 0, lastTapY: 0
   };
   function globeReducedMotion(){
     try{ return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){ return false; }
@@ -1644,8 +1646,8 @@
       globe.d3ready = !!(window.d3 && window.d3.geoOrthographic);
       // Pontos de terra pré-calculados (grade lat/lon dentro dos continentes)
       const dots = [];
-      for(let lat = -58; lat <= 84; lat += 2.4){
-        const step = 2.4 / Math.max(0.28, Math.cos(lat * Math.PI / 180));
+      for(let lat = -58; lat <= 84; lat += 1.9){
+        const step = 1.9 / Math.max(0.28, Math.cos(lat * Math.PI / 180));
         for(let lon = -180; lon < 180; lon += step){
           if(window.d3.geoContains(globe.land, [lon, lat])) dots.push([lon, lat]);
         }
@@ -1695,7 +1697,8 @@
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.40;
+    globe.zoom += (globe.zoomTarget - globe.zoom) * 0.16;
+    const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.445 * globe.zoom;
     const col = globeColors();
     const t = ts / 1000;
     // Halo atmosférico
@@ -1760,7 +1763,7 @@
         const p = globeProject(d[0], d[1], cx, cy, r);
         if(!p) return;
         ctx.globalAlpha = 0.16 + p.depth * 0.55;
-        ctx.beginPath(); ctx.arc(p.x, p.y, 1.15, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.15, r / 330), 0, Math.PI * 2); ctx.fill();
       });
       ctx.globalAlpha = 1;
     }
@@ -1792,19 +1795,36 @@
     globe._points = pts;
     pts.forEach(function(p, idx){
       const selected = worldCamSelected && p.city.cams.some(function(c){ return c.key === worldCamSelected; });
+      const highlighted = globe.highlightCity === p.city.city && performance.now() < globe.highlightUntil;
       const pulse = globeReducedMotion() ? 0 : (Math.sin(t * 2.4 + idx * 1.3) + 1) / 2;
-      ctx.strokeStyle = selected ? "#ffffff" : col.accent;
-      ctx.globalAlpha = 0.35 + pulse * 0.4; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, 7 + pulse * 6, 0, Math.PI * 2); ctx.stroke();
+      const base = selected || highlighted ? 11 : 8.5;
+      ctx.strokeStyle = selected || highlighted ? "#ffffff" : col.accent;
+      ctx.globalAlpha = highlighted ? 0.95 : 0.38 + pulse * 0.42; ctx.lineWidth = highlighted ? 2.2 : 1.4;
+      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, base + pulse * 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = 0.20;
+      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, 24, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
-      ctx.fillStyle = selected ? "#ffffff" : col.accent;
-      ctx.shadowColor = col.accent; ctx.shadowBlur = 12;
-      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, selected ? 4.4 : 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = selected || highlighted ? "#ffffff" : col.accent;
+      ctx.shadowColor = col.accent; ctx.shadowBlur = highlighted ? 24 : 14;
+      ctx.beginPath(); ctx.arc(p.xy.x, p.xy.y, selected || highlighted ? 5.6 : 4.2, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
-      ctx.font = "600 10px " + getComputedStyle(document.documentElement).getPropertyValue("--sans");
-      ctx.fillStyle = "rgba(230,245,255,.92)";
-      ctx.textAlign = "center";
-      ctx.fillText(p.city.city.replace(/\s*\(.*\)/, ""), p.xy.x, p.xy.y - 13);
+      if(selected || highlighted || p.xy.depth > 0.30 || globe.zoom > 1.25){
+        const label = p.city.city.replace(/\s*\(.*\)/, "");
+        ctx.font = "700 " + (selected || highlighted ? 13 : 11.5) + "px " + getComputedStyle(document.documentElement).getPropertyValue("--sans");
+        const tw = ctx.measureText(label).width;
+        const lx = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, p.xy.x));
+        const ly = Math.max(18, p.xy.y - 18);
+        ctx.fillStyle = highlighted ? "rgba(20,70,120,.88)" : "rgba(3,10,22,.68)";
+        ctx.beginPath();
+        if(ctx.roundRect) ctx.roundRect(lx - tw / 2 - 7, ly - 13, tw + 14, 19, 9);
+        else ctx.rect(lx - tw / 2 - 7, ly - 13, tw + 14, 19);
+        ctx.fill();
+        ctx.strokeStyle = col.accent; ctx.globalAlpha = highlighted ? 0.9 : 0.35; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.fillStyle = "rgba(238,248,255,.97)";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(label, lx, ly - 3);
+        ctx.textBaseline = "alphabetic";
+      }
     });
   }
   function globeTick(ts){
@@ -1846,47 +1866,114 @@
       fromL: globe.lambda, dL: dL, fromP: globe.phi, toP: targetP
     };
   }
+  function globeHitCity(x, y){
+    if(!globe._points || !globe._points.length) return null;
+    let best = null, bestD = 58; // área de toque generosa: não precisa acertar o pontinho
+    globe._points.forEach(function(p){
+      const d = Math.hypot(p.xy.x - x, p.xy.y - y);
+      // Leve preferência por cidades bem de frente quando duas estão perto.
+      const score = d - (p.xy.depth || 0) * 5;
+      if(d < bestD && (!best || score < best.score)) best = { city: p.city, score: score, dist: d };
+    });
+    return best ? best.city : null;
+  }
+  function setGlobeZoom(z){
+    globe.zoomTarget = Math.max(0.82, Math.min(2.25, z));
+  }
   function initGlobeUI(){
     const canvas = document.getElementById("worldcam-globe");
     if(!canvas || canvas._globeBound) return;
     canvas._globeBound = true;
     canvas.style.touchAction = "none";
+    function pointerList(){ return Object.keys(globe.pointers).map(function(k){ return globe.pointers[k]; }); }
     canvas.addEventListener("pointerdown", function(ev){
-      globe.dragging = true; globe.moved = 0;
-      globe.lastX = ev.clientX; globe.lastY = ev.clientY;
+      globe.pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+      const pts = pointerList();
+      if(pts.length === 2){
+        globe.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        globe.dragging = false; globe.moved = 999;
+      } else {
+        globe.dragging = true; globe.moved = 0;
+        globe.downAt = performance.now(); globe.downX = ev.clientX; globe.downY = ev.clientY;
+        globe.lastX = ev.clientX; globe.lastY = ev.clientY;
+      }
       globe.fly = null;
       try{ canvas.setPointerCapture(ev.pointerId); }catch(e){}
     });
     canvas.addEventListener("pointermove", function(ev){
+      if(!globe.pointers[ev.pointerId]) return;
+      globe.pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+      const pts = pointerList();
+      if(pts.length === 2){
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if(globe.pinchDist > 0) setGlobeZoom(globe.zoomTarget * (d / globe.pinchDist));
+        globe.pinchDist = d; globe.moved = 999;
+        return;
+      }
       if(!globe.dragging) return;
       const dx = ev.clientX - globe.lastX, dy = ev.clientY - globe.lastY;
       globe.lastX = ev.clientX; globe.lastY = ev.clientY;
       globe.moved += Math.abs(dx) + Math.abs(dy);
-      globe.lambda -= dx * 0.28;
-      globe.phi = Math.max(-65, Math.min(75, globe.phi + dy * 0.22));
+      const sens = 0.30 / Math.max(0.85, globe.zoom);
+      globe.lambda -= dx * sens;
+      globe.phi = Math.max(-65, Math.min(75, globe.phi + dy * sens * 0.8));
     });
-    function endDrag(ev){
+    function endPointer(ev, cancelled){
+      const wasPinch = pointerList().length > 1;
+      delete globe.pointers[ev.pointerId];
+      if(wasPinch){ globe.pinchDist = 0; globe.dragging = false; return; }
       if(!globe.dragging) return;
       globe.dragging = false;
-      globe.resumeAt = performance.now() + 2500;
-      if(globe.moved < 7 && globe._points){
-        const rect = canvas.getBoundingClientRect();
-        const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
-        let best = null, bestD = 34;
-        globe._points.forEach(function(p){
-          const d = Math.hypot(p.xy.x - x, p.xy.y - y);
-          if(d < bestD){ bestD = d; best = p.city; }
-        });
-        if(best){
-          // Toque repetido na mesma cidade alterna entre as câmeras dela.
-          const idx = best.cams.findIndex(function(c){ return c.key === worldCamSelected; });
-          const next = best.cams[(idx + 1) % best.cams.length];
-          selectWorldCamera(next.key, true);
-        }
+      globe.resumeAt = performance.now() + 3000;
+      if(cancelled) return;
+      const dt = performance.now() - globe.downAt;
+      const dist = Math.hypot(ev.clientX - globe.downX, ev.clientY - globe.downY);
+      const isTap = dist < 14 && globe.moved < 18 && dt < 650;
+      if(!isTap) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+      const now = performance.now();
+      const isDouble = now - globe.lastTapAt < 340 && Math.hypot(x - globe.lastTapX, y - globe.lastTapY) < 42;
+      globe.lastTapAt = now; globe.lastTapX = x; globe.lastTapY = y;
+      const city = globeHitCity(x, y);
+      if(city){
+        globe.highlightCity = city.city;
+        globe.highlightUntil = now + 2200;
+        const idx = city.cams.findIndex(function(c){ return c.key === worldCamSelected; });
+        const next = city.cams[(idx + 1) % city.cams.length];
+        selectWorldCamera(next.key, true);
+        return;
       }
+      if(isDouble) setGlobeZoom(globe.zoomTarget > 1.45 ? 1 : globe.zoomTarget * 1.45);
     }
-    canvas.addEventListener("pointerup", endDrag);
-    canvas.addEventListener("pointercancel", function(){ globe.dragging = false; });
+    canvas.addEventListener("pointerup", function(ev){ endPointer(ev, false); });
+    canvas.addEventListener("pointercancel", function(ev){ endPointer(ev, true); });
+    canvas.addEventListener("wheel", function(ev){
+      ev.preventDefault();
+      setGlobeZoom(globe.zoomTarget * (ev.deltaY < 0 ? 1.12 : 0.89));
+      globe.resumeAt = performance.now() + 2500;
+    }, { passive: false });
+    const zin = document.getElementById("globe-zoom-in");
+    const zout = document.getElementById("globe-zoom-out");
+    const full = document.getElementById("globe-fullscreen");
+    if(zin) zin.addEventListener("click", function(){ setGlobeZoom(globe.zoomTarget * 1.28); });
+    if(zout) zout.addEventListener("click", function(){ setGlobeZoom(globe.zoomTarget / 1.28); });
+    if(full) full.addEventListener("click", function(){
+      const stage = document.getElementById("globe-stage");
+      if(!stage) return;
+      if(document.fullscreenElement){ document.exitFullscreen().catch(function(){}); return; }
+      if(stage.requestFullscreen){
+        stage.requestFullscreen().catch(function(){ stage.classList.toggle("globe-expanded"); });
+      } else {
+        stage.classList.toggle("globe-expanded");
+      }
+    });
+    document.addEventListener("keydown", function(ev){
+      if(ev.key === "Escape"){
+        const stage = document.getElementById("globe-stage");
+        if(stage) stage.classList.remove("globe-expanded");
+      }
+    });
   }
   function renderWorldCamList(filter){
     const list = document.getElementById("worldcam-list");
@@ -1914,6 +2001,8 @@
     const cam = WORLD_CAMERAS.find(function(c){ return c.key === key; });
     if(!cam) return null;
     worldCamSelected = key;
+    globe.highlightCity = cam.city;
+    globe.highlightUntil = performance.now() + 2600;
     const viewer = document.getElementById("worldcam-viewer");
     const title = document.getElementById("worldcam-viewer-title");
     const meta = document.getElementById("worldcam-viewer-meta");
@@ -1924,6 +2013,17 @@
     if(un) un.style.display = "none";
     refreshWorldCamViewer();
     renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
+    const sw = document.getElementById("worldcam-viewer-switch");
+    if(sw){
+      const sameCity = WORLD_CAMERAS.filter(function(c){ return c.city === cam.city; });
+      sw.innerHTML = sameCity.length > 1 ? sameCity.map(function(c, i){
+        return '<button type="button" class="worldcam-chip' + (c.key === key ? " active" : "") + '" data-worldcam-switch="' + c.key + '">'
+          + (i + 1) + " · " + esc(c.name) + "</button>";
+      }).join("") : "";
+      sw.querySelectorAll("[data-worldcam-switch]").forEach(function(el){
+        el.addEventListener("click", function(){ selectWorldCamera(el.getAttribute("data-worldcam-switch"), false); });
+      });
+    }
     if(fly) flyGlobeTo(cam.lat, cam.lon);
     const place = document.getElementById("globe-place");
     if(place) place.textContent = cam.city + " · " + cam.country + " · " + cam.source;
