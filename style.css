@@ -796,3 +796,74 @@
     .cameras-chevron{transition:none;}
     .camera-item{transition:none;}
   }
+
+  /* ============ v3.2: ROTINAS, MODO CARRO, TIMERS, LISTA, HISTÓRICO ============ */
+  .car-row{display:flex; justify-content:center; margin-top:10px;}
+  #car-mode-btn{
+    background:rgba(8,16,28,.55); border:1px solid var(--panel-border); color:var(--text);
+    border-radius:999px; padding:8px 18px; font-family:var(--sans); font-size:.85rem; cursor:pointer;
+  }
+  #car-mode-btn:hover{border-color:var(--accent);}
+  .routines-panel,.shopping-panel,.timers-panel,.history-panel{margin-top:22px;}
+  .routines-list,.shopping-list,.timers-list,.history-list{display:flex; flex-direction:column; gap:8px; margin-top:12px;}
+  .routine-item,.shop-item,.timer-item{
+    display:flex; align-items:center; gap:10px;
+    background:rgba(8,16,28,.45); border:1px solid var(--panel-border);
+    border-radius:10px; padding:10px 12px;
+  }
+  .routine-run{
+    flex:1; display:flex; flex-direction:column; align-items:flex-start; gap:2px;
+    background:none; border:none; cursor:pointer; color:var(--text);
+    font-family:var(--sans); text-align:left; padding:0;
+  }
+  .routine-name{font-size:.95rem; font-weight:600;}
+  .routine-steps{font-size:.72rem; color:var(--dim);}
+  .shop-check{
+    width:30px; height:30px; flex:none; border-radius:50%; cursor:pointer;
+    background:rgba(8,16,28,.6); border:1px solid var(--accent); color:var(--accent);
+    font-size:.9rem; line-height:1;
+  }
+  .shop-text{flex:1; font-size:.92rem;}
+  .shop-item.done .shop-text{color:var(--dim); text-decoration:line-through;}
+  .timer-name{flex:1; font-size:.92rem; font-weight:600;}
+  .timer-clock{font-family:var(--mono); font-size:1.3rem; color:var(--accent); letter-spacing:.06em;}
+  .history-item{
+    display:flex; flex-direction:column; gap:2px;
+    background:rgba(8,16,28,.45); border:1px solid var(--panel-border);
+    border-radius:10px; padding:9px 12px;
+  }
+  .history-item.user{border-color:rgba(80,170,255,.4);}
+  .history-who{font-family:var(--mono); font-size:.62rem; letter-spacing:.14em; text-transform:uppercase; color:var(--accent);}
+  .history-item.user .history-who{color:var(--dim);}
+  .history-text{font-size:.86rem; line-height:1.45; color:var(--text); overflow-wrap:anywhere;}
+  #car-mode{
+    position:fixed; inset:0; z-index:230; display:none;
+    flex-direction:column; align-items:center; justify-content:center; gap:14px;
+    background:radial-gradient(900px 600px at 50% 0%, rgba(47,184,255,.14), transparent 60%), var(--bg);
+    padding:24px; text-align:center;
+  }
+  .car-clock{
+    font-family:var(--mono); font-weight:700; letter-spacing:.08em;
+    font-size:clamp(4rem,18vw,8rem); line-height:1;
+    background:linear-gradient(90deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .car-greeting{font-size:clamp(1.2rem,5vw,1.8rem); font-weight:600;}
+  .car-info{font-size:clamp(1rem,4.4vw,1.4rem); color:var(--text); max-width:92vw;}
+  .car-listen{font-family:var(--mono); font-size:.85rem; letter-spacing:.1em; color:var(--dim); text-transform:uppercase;}
+  .car-listen.on{color:var(--good);}
+  .car-actions{display:flex; gap:14px; flex-wrap:wrap; justify-content:center; margin-top:18px;}
+  .car-actions button{
+    font-family:var(--sans); font-size:1.15rem; font-weight:600; cursor:pointer;
+    color:var(--text); background:rgba(8,16,28,.65);
+    border:1px solid var(--accent); border-radius:16px; padding:20px 30px; min-width:150px;
+  }
+  .car-actions button:active{transform:scale(.98);}
+  @media (max-width:640px){
+    .car-actions{flex-direction:column; width:100%;}
+    .car-actions button{width:100%; padding:22px;}
+    .timer-clock{font-size:1.1rem;}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .car-actions button:active{transform:none;}
+  }

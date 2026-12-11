@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=21">
+<link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.1 · REBUILD</div>
+    <div class="boot-version">v3.2 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -88,6 +88,10 @@
         <button id="stop-btn">⏹️ Interromper</button>
       </div>
 
+      <div class="car-row">
+        <button id="car-mode-btn" type="button" title="Tela cheia simplificada para dirigir">🚗 Modo carro</button>
+      </div>
+
       <div class="suggestion-row">
         <button id="suggestion-chip" type="button" title="Toque para executar a sugestão">
           <span class="suggestion-label">Experimente</span>
@@ -103,6 +107,49 @@
 
     <!-- ===== CARTÕES VIVOS ===== -->
     <div id="live-cards" class="live-cards" aria-label="Resumo ao vivo"></div>
+
+
+    <!-- ===== TIMERS / CRONÔMETRO ===== -->
+    <div class="brain-panel timers-panel" id="timers-panel" style="display:none">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">⏱️ TIMER</div>
+          <div class="brain-sub">diga "timer de 10 minutos" ou "inicia o cronômetro"</div>
+        </div>
+      </div>
+      <div id="timers-list" class="timers-list"></div>
+    </div>
+
+    <!-- ===== ROTINAS ===== -->
+    <div class="brain-panel routines-panel" id="routines-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🔁 ROTINAS</div>
+          <div class="brain-sub">sequências que ela fala por partes — diga "rotina sair de casa" ou "cria rotina sair de casa: trânsito, clima e agenda"</div>
+        </div>
+      </div>
+      <div id="routines-list" class="routines-list"></div>
+      <div class="agent-add-row">
+        <input id="routine-input" type="text" placeholder="Nova rotina: nome: clima, trânsito e agenda" maxlength="140">
+        <button id="routine-add-btn">Criar</button>
+      </div>
+    </div>
+
+    <!-- ===== LISTA DE COMPRAS ===== -->
+    <div class="brain-panel shopping-panel" id="shopping-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🛒 LISTA DE COMPRAS</div>
+          <div class="brain-sub">diga "adiciona leite na lista", "minha lista" ou "tira o leite da lista"</div>
+        </div>
+        <div class="brain-right"><span id="shopping-count" class="brain-count"></span></div>
+      </div>
+      <div id="shopping-list" class="shopping-list"></div>
+      <div class="agent-add-row">
+        <input id="shopping-input" type="text" placeholder="Novo item" maxlength="80">
+        <button id="shopping-add-btn">Adicionar</button>
+      </div>
+    </div>
 
     <!-- ===== LEMBRETES ===== -->
     <div class="brain-panel reminders-panel" id="reminders-panel">
@@ -215,8 +262,42 @@
       </div>
     </div>
 
+
+    <!-- ===== HISTÓRICO DA CONVERSA (só neste aparelho) ===== -->
+    <div class="brain-panel history-panel" id="history-panel">
+      <button type="button" class="cameras-toggle" id="history-toggle" aria-expanded="false" aria-controls="history-body">
+        <span>
+          <span class="brain-title">💬 HISTÓRICO DA CONVERSA</span>
+          <span class="brain-sub">últimas conversas, guardadas só neste aparelho — toque para reler e buscar</span>
+        </span>
+        <span class="cameras-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="history-body" style="display:none">
+        <div class="agent-add-row">
+          <input id="history-search" type="text" placeholder="Buscar no histórico" maxlength="80">
+          <button id="history-clear-btn" type="button">Limpar histórico</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </div>
+    </div>
+
     <!-- ===== RODAPÉ ===== -->
     <footer id="site-footer">© 2026 Wesley Barros — Todos os direitos reservados</footer>
+  </div>
+
+
+  <!-- ===== MODO CARRO (tela cheia HUD) ===== -->
+  <div id="car-mode" role="dialog" aria-modal="true" aria-label="Modo carro">
+    <div class="car-clock" id="car-clock">--:--</div>
+    <div class="car-greeting" id="car-greeting"></div>
+    <div class="car-info" id="car-next"></div>
+    <div class="car-info" id="car-traffic"></div>
+    <div class="car-listen" id="car-listen"></div>
+    <div class="car-actions">
+      <button id="car-talk-btn" type="button">🎙️ Falar</button>
+      <button id="car-stop-btn" type="button">⏹️ Interromper</button>
+      <button id="car-close-btn" type="button">Sair</button>
+    </div>
   </div>
 
   <!-- ===== TRÂNSITO (painel temporário do comando de voz; no briefing ele é cartão) ===== -->
@@ -309,6 +390,8 @@
         <button class="theme-dot" data-theme="matrix" title="Verde Matrix" style="width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#10b981,#2dd4ff)"></button>
         <button class="theme-dot" data-theme="roxo" title="Roxo" style="width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#a855f7,#ec4899)"></button>
         <button class="theme-dot" data-theme="dourado" title="Dourado" style="width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#f59e0b,#f97316)"></button>
+        <button class="theme-dot" data-theme="weesstech" title="Verde Weesstech" style="width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#c9f24b,#2f9e6e)"></button>
+        <button class="theme-dot" data-theme="stark" title="Vermelho Stark" style="width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;background:linear-gradient(135deg,#ff3b30,#ffd60a)"></button>
       </div>
       <label>Cor personalizada</label>
       <div style="display:flex;gap:10px;align-items:center">
@@ -478,6 +561,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.1"></script>
+<script src="app.js?v=3.2"></script>
 </body>
 </html>

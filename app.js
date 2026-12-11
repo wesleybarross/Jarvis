@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -81,6 +81,8 @@
   const AGENTS_DOC_ID = "agents_tasks"; // tarefas dos agentes, mesmo esquema do doc de settings
   const BRAIN_DOC_ID = "brain_thoughts"; // pensamentos do cérebro ativo, mesmo esquema
   const REMINDERS_DOC_ID = "reminders"; // lembretes por voz (v3.0), mesmo esquema
+  const ROUTINES_DOC_ID = "routines"; // rotinas personalizadas (v3.2), mesmo esquema
+  const SHOPPING_DOC_ID = "shopping_list"; // lista de compras (v3.2), mesmo esquema
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
@@ -150,7 +152,7 @@
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
-        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID || doc.id === BRAIN_DOC_ID || doc.id === REMINDERS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
+        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID || doc.id === BRAIN_DOC_ID || doc.id === REMINDERS_DOC_ID || doc.id === ROUTINES_DOC_ID || doc.id === SHOPPING_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
     }catch(e){ setCloudStatus("off"); }
   }
@@ -611,6 +613,7 @@
     if(!appInitialized || lockVisible || document.hidden) return;
     updateBriefingButton(); // saudação do botão acompanha a virada do horário
     checkReminders(); // lembrete na hora marcada (mesmo com "Agir sozinha" desligado)
+    checkTimers(); // timers vencidos (v3.2)
     renderLiveCards();
     ensureListening();
     processAnnounceQueue();
@@ -1943,6 +1946,10 @@
     list.push({ label: "Adiciona tarefa: …", fill: "Adiciona tarefa: " });
     list.push({ label: "Me lembra de …", fill: "Me lembra de " });
     list.push({ label: "Meus lembretes", cmd: "Meus lembretes" });
+    list.push({ label: "Rotina sair de casa", cmd: "Rotina sair de casa" });
+    list.push({ label: "Modo carro", cmd: "Modo carro" });
+    list.push({ label: "Timer de 10 minutos", cmd: "Timer de 10 minutos" });
+    list.push({ label: "Minha lista", cmd: "Minha lista" });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
     if(fila.length){
@@ -2572,6 +2579,797 @@
   }
 
 
+
+  /* ===================== v3.2: ROTINAS, MODO CARRO, TIMERS, LISTA, HISTÓRICO =====================
+     Tudo local (sem chamada ao Gemini): rotinas reusam as partes do
+     briefing e os dados já buscados; timer/cronômetro e lista são
+     comandos locais; o histórico fica só neste aparelho. Rotinas e
+     lista sincronizam em documentos reservados da coleção jarvis_notes,
+     no mesmo esquema de reminders/agents_tasks. */
+
+  function v32Reply(text, msg){
+    document.getElementById("said-line").textContent = '"' + text + '"';
+    setBusy(true); setState("speaking");
+    speak(msg);
+    return true;
+  }
+  function genericCloudSave(docId, payload, timerRef){
+    if(!db) return;
+    if(timerRef.t) clearTimeout(timerRef.t);
+    timerRef.t = setTimeout(function(){
+      try{
+        const data = Object.assign({}, payload(), {
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        db.collection("jarvis_notes").doc(docId).set(data, { merge: true }).catch(function(){});
+      }catch(e){}
+    }, 500);
+  }
+  function genericCloudLoad(docId, state, persist){
+    if(!db) return;
+    db.collection("jarvis_notes").doc(docId).get().then(function(doc){
+      if(doc.exists){
+        const d = doc.data() || {};
+        const deleted = {};
+        state.deleted.concat(Array.isArray(d.deleted) ? d.deleted : [])
+          .forEach(function(id){ deleted[id] = true; });
+        const byId = {};
+        (Array.isArray(d.items) ? d.items : []).concat(state.items).forEach(function(r){
+          if(!r || !r.id || deleted[r.id]) return;
+          const cur = byId[r.id];
+          if(!cur || (r.updatedAt || 0) >= (cur.updatedAt || 0)) byId[r.id] = r;
+        });
+        state.items = Object.keys(byId).map(function(id){ return byId[id]; });
+        state.deleted = Object.keys(deleted).slice(0, 160);
+        if(d.seeded) state.seeded = true;
+      }
+      persist();
+    }).catch(function(){});
+  }
+  function loadGenericState(key){
+    try{
+      const p = JSON.parse(localStorage.getItem(key) || "null");
+      if(p && Array.isArray(p.items)){
+        return {
+          items: p.items.filter(function(r){ return r && r.id; }).slice(0, 80),
+          deleted: Array.isArray(p.deleted) ? p.deleted.slice(0, 160) : [],
+          seeded: !!p.seeded
+        };
+      }
+    }catch(e){}
+    return { items: [], deleted: [], seeded: false };
+  }
+
+  /* ---------- Rotinas personalizadas ---------- */
+  const ROUTINES_LS_KEY = "jarvis_routines";
+  const ROUTINE_STEPS = {
+    clima: "Clima", transito: "Trânsito", agenda: "Agenda", emails: "E-mails",
+    contas: "Contas", noticias: "Notícias", tarefas: "Tarefas",
+    lembretes: "Lembretes", lista: "Lista de compras", foco: "Foco do dia"
+  };
+  let routinesState = loadGenericState(ROUTINES_LS_KEY);
+  const routinesSaveTimer = { t: null };
+  function seedRoutines(){
+    if(routinesState.seeded || routinesState.items.length) return;
+    const now = Date.now();
+    routinesState.items = [
+      { id: "rot-sair", name: "Sair de casa", steps: ["clima", "transito", "agenda"], updatedAt: now },
+      { id: "rot-trabalho", name: "Chegar no trabalho", steps: ["agenda", "emails", "tarefas"], updatedAt: now },
+      { id: "rot-fim", name: "Fim do dia", steps: ["agenda", "emails", "tarefas", "noticias"], updatedAt: now }
+    ];
+    routinesState.seeded = true;
+  }
+  function persistRoutines(){
+    routinesState.items = routinesState.items.slice(0, 40);
+    try{ localStorage.setItem(ROUTINES_LS_KEY, JSON.stringify(routinesState)); }catch(e){}
+    genericCloudSave(ROUTINES_DOC_ID, function(){
+      return { items: routinesState.items, deleted: routinesState.deleted, seeded: routinesState.seeded };
+    }, routinesSaveTimer);
+    renderRoutines();
+  }
+  function parseRoutineSteps(text){
+    const norm = normalize(text);
+    const found = [];
+    Object.keys(ROUTINE_STEPS).forEach(function(step){
+      const words = {
+        clima: ["clima", "tempo"], transito: ["transito", "trafego", "caminho"],
+        agenda: ["agenda", "compromisso"], emails: ["email", "e-mail", "caixa de entrada"],
+        contas: ["conta", "boleto", "vencimento"], noticias: ["noticia", "manchete"],
+        tarefas: ["tarefa", "agente"], lembretes: ["lembrete"],
+        lista: ["lista", "compra"], foco: ["foco"]
+      }[step];
+      let at = -1;
+      words.forEach(function(w){
+        const i = norm.indexOf(w);
+        if(i !== -1 && (at === -1 || i < at)) at = i;
+      });
+      if(at !== -1) found.push({ step: step, at: at });
+    });
+    return found.sort(function(a, b){ return a.at - b.at; }).map(function(f){ return f.step; });
+  }
+  function renderRoutines(){
+    const list = document.getElementById("routines-list");
+    if(!list) return;
+    if(!routinesState.items.length){
+      list.innerHTML = "<div class=\"reminders-empty\">Nenhuma rotina. Diga \"cria rotina sair de casa: trânsito, clima e agenda\".</div>";
+      return;
+    }
+    list.innerHTML = routinesState.items.map(function(r){
+      return "<div class=\"routine-item\">"
+        + "<button type=\"button\" class=\"routine-run\" data-routine-run=\"" + esc(r.id) + "\">"
+        + "<span class=\"routine-name\">▶ " + esc(r.name) + "</span>"
+        + "<span class=\"routine-steps\">" + esc(r.steps.map(function(s){ return ROUTINE_STEPS[s] || s; }).join(" · ")) + "</span>"
+        + "</button>"
+        + "<button type=\"button\" class=\"reminder-del\" data-routine-del=\"" + esc(r.id) + "\" title=\"Apagar rotina\">✕</button>"
+        + "</div>";
+    }).join("");
+    list.querySelectorAll("[data-routine-run]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        const r = routinesState.items.find(function(x){ return x.id === btn.getAttribute("data-routine-run"); });
+        if(r && !busy) runRoutine(r);
+      });
+    });
+    list.querySelectorAll("[data-routine-del]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        const id = btn.getAttribute("data-routine-del");
+        routinesState.items = routinesState.items.filter(function(x){ return x.id !== id; });
+        if(routinesState.deleted.indexOf(id) === -1) routinesState.deleted.push(id);
+        persistRoutines();
+      });
+    });
+  }
+  function routineExtraPart(step){
+    if(step === "lembretes"){
+      const up = remindersState.items.filter(function(r){ return !r.done; })
+        .sort(function(a, b){ return a.at - b.at; });
+      return {
+        id: "lembretes", title: "Lembretes", icon: "⏰",
+        speech: up.length
+          ? "Seus lembretes: " + up.slice(0, 4).map(function(r){ return r.text + ", " + reminderTimeText(r.at); }).join("; ") + "."
+          : "Você não tem lembretes marcados.",
+        lines: up.length ? up.slice(0, 5).map(function(r){ return reminderTimeText(r.at) + " · " + r.text; }) : ["Nenhum lembrete"]
+      };
+    }
+    if(step === "lista"){
+      const open = shoppingState.items.filter(function(i){ return !i.done; });
+      return {
+        id: "lista", title: "Lista de compras", icon: "🛒",
+        speech: open.length
+          ? "Na sua lista: " + open.slice(0, 8).map(function(i){ return i.text; }).join(", ") + "."
+          : "Sua lista de compras está vazia.",
+        lines: open.length ? open.slice(0, 8).map(function(i){ return i.text; }) : ["Lista vazia"]
+      };
+    }
+    return null;
+  }
+  function runRoutine(routine){
+    const runId = ++briefingRunId;
+    briefingActive = true;
+    try{ speechSynthesis.cancel(); }catch(e){}
+    stopCloudAudio(); stopGeminiAudio();
+    clearAnnounceQueue();
+    setBusy(true); setState("thinking");
+    document.getElementById("resp-line").textContent = "Executando a rotina " + routine.name + ", " + CONFIG.address + "…";
+    const panel = document.getElementById("briefing-panel");
+    if(panel) panel.style.display = "block";
+    setBriefingStatus("rotina " + routine.name);
+    if(panel) try{ panel.scrollIntoView({ behavior: "smooth", block: "start" }); }catch(e){}
+    const jobs = [];
+    if(routine.steps.indexOf("clima") !== -1) jobs.push(refreshWeather());
+    if(routine.steps.indexOf("noticias") !== -1) jobs.push(refreshNews(false));
+    if(googleConnected() && routine.steps.some(function(s){ return ["agenda", "emails", "contas", "tarefas"].indexOf(s) !== -1; })) jobs.push(fetchGoogleBriefing());
+    if(routeConfigured() && routine.steps.indexOf("transito") !== -1) jobs.push(ensureRoute(false));
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){}); })).then(function(){
+      if(runId !== briefingRunId) return;
+      const byId = {};
+      buildBriefingParts().forEach(function(p){ byId[p.id] = p; });
+      const parts = [{
+        id: "abertura", title: "Rotina", icon: "🔁",
+        speech: "Rotina " + routine.name + ", " + CONFIG.address + ".",
+        lines: [routine.name, routine.steps.map(function(s){ return ROUTINE_STEPS[s] || s; }).join(" · ")]
+      }];
+      routine.steps.forEach(function(step){
+        const extra = routineExtraPart(step);
+        if(extra){ parts.push(extra); return; }
+        if(byId[step]) parts.push(byId[step]);
+        else if((step === "agenda" || step === "emails" || step === "contas") && byId.google){
+          if(!parts.some(function(p){ return p.id === "google"; })) parts.push(byId.google);
+        }
+      });
+      parts.push({
+        id: "fechamento", title: "Rotina concluída", icon: "✓",
+        speech: "Rotina " + routine.name + " concluída, " + CONFIG.address + ".",
+        lines: []
+      });
+      renderBriefingPanel(parts);
+      const speakPart = function(i){
+        if(runId !== briefingRunId) return;
+        if(i >= parts.length){
+          briefingActive = false;
+          highlightBriefingCard(null);
+          setBriefingStatus("rotina concluída");
+          setBusy(false);
+          return;
+        }
+        const part = parts[i];
+        setBriefingStatus("rotina " + routine.name + " · parte " + (i + 1) + " de " + parts.length);
+        highlightBriefingCard(part.lines.length ? part.id : null);
+        setState("speaking");
+        speak(part.speech, function(){
+          if(runId !== briefingRunId) return;
+          markBriefingCardDone(part.id);
+          setTimeout(function(){ speakPart(i + 1); }, 350);
+        });
+      };
+      speakPart(0);
+    });
+  }
+  function handleRoutineCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    // Criar: "cria rotina sair de casa: trânsito, clima e agenda"
+    const create = norm.match(/^(?:jarvis[, ]+)?(?:cria|criar|nova|novo|adiciona|adicionar|salva|salvar)\s+(?:uma\s+)?rotina\s+(.+)$/);
+    if(create){
+      const rest = create[1].trim();
+      const split = rest.split(/[:\-–]|\bcom\b/);
+      const nameRaw = (split[0] || "").trim();
+      const stepsText = split.slice(1).join(" ") || rest;
+      const steps = parseRoutineSteps(stepsText);
+      if(!nameRaw) return v32Reply(text, "Qual o nome da rotina, " + CONFIG.address + "?");
+      if(!steps.length){
+        return v32Reply(text, "O que entra na rotina " + nameRaw + ", " + CONFIG.address
+          + "? Posso juntar clima, trânsito, agenda, e-mails, contas, notícias, tarefas, lembretes, lista e foco.");
+      }
+      const name = nameRaw.charAt(0).toUpperCase() + nameRaw.slice(1);
+      const existing = routinesState.items.find(function(r){ return normalize(r.name) === normalize(name); });
+      if(existing){
+        existing.steps = steps; existing.updatedAt = Date.now();
+      } else {
+        routinesState.items.push({
+          id: "rot" + Date.now() + Math.floor(Math.random() * 1000),
+          name: name, steps: steps, updatedAt: Date.now()
+        });
+      }
+      routinesState.seeded = true;
+      persistRoutines();
+      return v32Reply(text, "Rotina " + name + " salva, " + CONFIG.address + ", com "
+        + steps.map(function(s){ return ROUTINE_STEPS[s]; }).join(", ")
+        + ". É só dizer: rotina " + normalize(name) + ".");
+    }
+    // Listar
+    if(/^(?:jarvis[, ]+)?(?:quais sao |me fala |mostra )?(?:as |minhas )?rotinas$/.test(norm)){
+      if(!routinesState.items.length) return v32Reply(text, "Você ainda não tem rotinas, " + CONFIG.address + ".");
+      return v32Reply(text, "Suas rotinas, " + CONFIG.address + ": "
+        + routinesState.items.map(function(r){ return r.name; }).join(", ")
+        + ". Diga o nome de uma para executar.");
+    }
+    // Apagar
+    const del = norm.match(/^(?:jarvis[, ]+)?(?:apaga|apagar|remove|remover|exclui|excluir|cancela|cancelar)\s+(?:a\s+)?rotina\s+(.+)$/);
+    if(del){
+      const q = del[1].trim();
+      const target = routinesState.items.find(function(r){ return normalize(r.name).indexOf(q) !== -1; });
+      if(!target) return v32Reply(text, "Não encontrei essa rotina, " + CONFIG.address + ".");
+      routinesState.items = routinesState.items.filter(function(r){ return r.id !== target.id; });
+      if(routinesState.deleted.indexOf(target.id) === -1) routinesState.deleted.push(target.id);
+      persistRoutines();
+      return v32Reply(text, "Rotina " + target.name + " apagada, " + CONFIG.address + ".");
+    }
+    // Executar: "rotina sair de casa" / "executa a rotina fim do dia"
+    const run = norm.match(/^(?:jarvis[, ]+)?(?:executa|executar|roda|rodar|inicia|iniciar|comeca|comecar)?\s*(?:a\s+)?rotina\s+(.+)$/);
+    if(run){
+      const q = run[1].trim();
+      const target = routinesState.items.find(function(r){ return normalize(r.name) === q; })
+        || routinesState.items.find(function(r){ return normalize(r.name).indexOf(q) !== -1 || q.indexOf(normalize(r.name)) !== -1; });
+      if(!target){
+        return v32Reply(text, "Não tenho uma rotina chamada " + q + ", " + CONFIG.address
+          + ". Suas rotinas são: " + routinesState.items.map(function(r){ return r.name; }).join(", ") + ".");
+      }
+      document.getElementById("said-line").textContent = '"' + text + '"';
+      runRoutine(target);
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------- Modo Carro / tela cheia HUD ---------- */
+  let carModeOpen = false;
+  let carTimer = null;
+  let carWakeLock = null;
+  function carNextEventText(){
+    const gFresh = googleData && (Date.now() - googleData.at < 30 * 60000);
+    if(googleConnected() && gFresh && googleData.events){
+      const future = googleData.events.filter(function(e){ return !e.allDay && e.ts > Date.now(); });
+      if(future.length) return future[0].time + " · " + future[0].title;
+      return "Sem compromissos restantes hoje";
+    }
+    return googleConnected() ? "Agenda: toque em Falar e pergunte" : "Google não conectado";
+  }
+  function renderCarMode(){
+    if(!carModeOpen) return;
+    const now = new Date();
+    const clock = document.getElementById("car-clock");
+    if(clock) clock.textContent = ("0" + now.getHours()).slice(-2) + ":" + ("0" + now.getMinutes()).slice(-2);
+    const greet = document.getElementById("car-greeting");
+    if(greet) greet.textContent = briefingGreeting(now) + ", " + CONFIG.address;
+    const next = document.getElementById("car-next");
+    if(next) next.textContent = carNextEventText();
+    const traffic = document.getElementById("car-traffic");
+    if(traffic){
+      const route = routeConfigured() ? (routeState || loadRouteCache()) : null;
+      traffic.textContent = route && Date.now() - route.at < 30 * 60000
+        ? "Casa → Trabalho: ~" + route.minutes + " min (estimativa)"
+        : (routeConfigured() ? "Trânsito: diga \"como está o trânsito\"" : "Trânsito: cadastre casa e trabalho nas configurações");
+    }
+    const listen = document.getElementById("car-listen");
+    if(listen){
+      listen.textContent = recognitionRunning
+        ? "● Ouvindo — diga \"" + CONFIG.wakeWord + "\""
+        : (getLiveListen() ? "Escuta contínua ligada" : "Escuta contínua desligada — toque em Falar");
+      listen.classList.toggle("on", !!recognitionRunning);
+    }
+  }
+  function openCarMode(){
+    const el = document.getElementById("car-mode");
+    if(!el || carModeOpen) return;
+    carModeOpen = true;
+    el.style.display = "flex";
+    renderCarMode();
+    if(carTimer) clearInterval(carTimer);
+    carTimer = setInterval(renderCarMode, 1000);
+    if(routeConfigured()) ensureRoute(false).then(renderCarMode).catch(function(){});
+    if(googleConnected()) fetchGoogleBriefing().then(renderCarMode).catch(function(){});
+    enableLiveListen(true); // gesto/comando dele: escuta em destaque
+    try{
+      const root = document.documentElement;
+      if(root.requestFullscreen) root.requestFullscreen().catch(function(){});
+    }catch(e){}
+    try{
+      if(navigator.wakeLock && navigator.wakeLock.request){
+        navigator.wakeLock.request("screen").then(function(lock){ carWakeLock = lock; }).catch(function(){});
+      }
+    }catch(e){}
+  }
+  function closeCarMode(){
+    const el = document.getElementById("car-mode");
+    carModeOpen = false;
+    if(el) el.style.display = "none";
+    if(carTimer){ clearInterval(carTimer); carTimer = null; }
+    try{ if(carWakeLock){ carWakeLock.release(); carWakeLock = null; } }catch(e){}
+    try{ if(document.fullscreenElement) document.exitFullscreen().catch(function(){}); }catch(e){}
+  }
+  function handleCarCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    if(/^(?:jarvis[, ]+)?(?:abre|abrir|ativa|ativar|entra|entrar|liga|ligar)?\s*(?:o\s+)?modo carro$/.test(norm)
+      || norm === "modo carro"){
+      document.getElementById("said-line").textContent = '"' + text + '"';
+      openCarMode();
+      setBusy(true); setState("speaking");
+      speak("Modo carro ativado, " + CONFIG.address + ". Estou ouvindo; é só falar.");
+      return true;
+    }
+    if(/^(?:jarvis[, ]+)?(?:sai|sair|fecha|fechar|desliga|desligar|encerra|encerrar)\s+(?:do\s+|o\s+)?modo carro$/.test(norm)){
+      document.getElementById("said-line").textContent = '"' + text + '"';
+      closeCarMode();
+      setBusy(true); setState("speaking");
+      speak("Modo carro encerrado, " + CONFIG.address + ".");
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------- Timer e cronômetro por voz ---------- */
+  const TIMERS_LS_KEY = "jarvis_timers";
+  let timersState = [];
+  let stopwatch = { startedAt: 0, elapsedMs: 0, running: false };
+  let timersInterval = null;
+  function loadTimers(){
+    try{
+      const p = JSON.parse(localStorage.getItem(TIMERS_LS_KEY) || "null");
+      if(p && Array.isArray(p.timers)) timersState = p.timers.filter(function(t){ return t && t.id && t.endsAt; });
+      if(p && p.stopwatch) stopwatch = p.stopwatch;
+    }catch(e){}
+  }
+  function persistTimers(){
+    try{ localStorage.setItem(TIMERS_LS_KEY, JSON.stringify({ timers: timersState, stopwatch: stopwatch })); }catch(e){}
+    renderTimers();
+  }
+  function durationText(ms){
+    const totalSec = Math.max(0, Math.round(ms / 1000));
+    const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), s = totalSec % 60;
+    const parts = [];
+    if(h) parts.push(h + (h === 1 ? " hora" : " horas"));
+    if(m) parts.push(m + (m === 1 ? " minuto" : " minutos"));
+    if(s && !h) parts.push(s + (s === 1 ? " segundo" : " segundos"));
+    return parts.length ? parts.join(" e ") : "0 segundos";
+  }
+  function clockText(ms){
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), s = totalSec % 60;
+    const mm = (h ? ("0" + m).slice(-2) : String(m));
+    return (h ? h + ":" : "") + mm + ":" + ("0" + s).slice(-2);
+  }
+  function parseDurationMs(norm){
+    if(/\bmeia hora\b/.test(norm)) return 30 * 60000;
+    let total = 0, found = false;
+    const re = /(\d+(?:[.,]\d+)?)\s*(horas?|h|minutos?|min|segundos?|seg|s)\b/g;
+    let m;
+    while((m = re.exec(norm)) !== null){
+      const n = parseFloat(m[1].replace(",", "."));
+      if(isNaN(n)) continue;
+      found = true;
+      if(/^h/.test(m[2])) total += n * 3600000;
+      else if(/^m/.test(m[2])) total += n * 60000;
+      else total += n * 1000;
+    }
+    if(found && /\be meia\b/.test(norm) && /hora/.test(norm)) total += 30 * 60000;
+    // "1h30" sem unidade no segundo número
+    const hm = norm.match(/\b(\d{1,2})h(\d{2})\b/);
+    if(hm && !found){ total = parseInt(hm[1], 10) * 3600000 + parseInt(hm[2], 10) * 60000; found = true; }
+    return found && total > 0 ? Math.round(total) : 0;
+  }
+  function renderTimers(){
+    const panel = document.getElementById("timers-panel");
+    const list = document.getElementById("timers-list");
+    if(!panel || !list) return;
+    const now = Date.now();
+    const rows = timersState.map(function(t){
+      return "<div class=\"timer-item\"><span class=\"timer-name\">⏱️ " + esc(t.name || "Timer") + "</span>"
+        + "<span class=\"timer-clock\">" + clockText(t.endsAt - now) + "</span>"
+        + "<button type=\"button\" class=\"reminder-del\" data-timer-del=\"" + esc(t.id) + "\" title=\"Cancelar timer\">✕</button></div>";
+    });
+    if(stopwatch.running || stopwatch.elapsedMs){
+      const elapsed = stopwatch.elapsedMs + (stopwatch.running ? now - stopwatch.startedAt : 0);
+      rows.push("<div class=\"timer-item\"><span class=\"timer-name\">⏲️ Cronômetro" + (stopwatch.running ? "" : " (pausado)") + "</span>"
+        + "<span class=\"timer-clock\">" + clockText(elapsed) + "</span></div>");
+    }
+    panel.style.display = rows.length ? "block" : "none";
+    list.innerHTML = rows.join("");
+    list.querySelectorAll("[data-timer-del]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        timersState = timersState.filter(function(t){ return t.id !== btn.getAttribute("data-timer-del"); });
+        persistTimers();
+      });
+    });
+  }
+  function checkTimers(){
+    if(!appInitialized || lockVisible || document.hidden) return;
+    const now = Date.now();
+    let changed = false;
+    timersState = timersState.filter(function(t){
+      if(t.endsAt > now) return true;
+      changed = true;
+      announce(capAddress() + ", o timer" + (t.name ? " " + t.name : "") + " terminou.", "timer-" + t.id);
+      return false;
+    });
+    if(changed) persistTimers();
+  }
+  function handleTimerCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    // Cronômetro
+    if(/^(?:jarvis[, ]+)?(?:inicia|iniciar|comeca|comecar|liga|ligar|ativa|ativar)\s+(?:o\s+)?cronometro$/.test(norm)){
+      if(stopwatch.running) return v32Reply(text, "O cronômetro já está rodando, " + CONFIG.address + ": " + durationText(stopwatch.elapsedMs + Date.now() - stopwatch.startedAt) + ".");
+      stopwatch = { startedAt: Date.now(), elapsedMs: stopwatch.elapsedMs || 0, running: true };
+      persistTimers();
+      return v32Reply(text, "Cronômetro iniciado, " + CONFIG.address + ".");
+    }
+    if(/^(?:jarvis[, ]+)?(?:para|parar|pausa|pausar|encerra|encerrar)\s+(?:o\s+)?cronometro$/.test(norm)){
+      if(!stopwatch.running && !stopwatch.elapsedMs) return v32Reply(text, "O cronômetro não está rodando, " + CONFIG.address + ".");
+      const elapsed = stopwatch.elapsedMs + (stopwatch.running ? Date.now() - stopwatch.startedAt : 0);
+      stopwatch = { startedAt: 0, elapsedMs: elapsed, running: false };
+      persistTimers();
+      return v32Reply(text, "Cronômetro parado em " + durationText(elapsed) + ", " + CONFIG.address + ".");
+    }
+    if(/^(?:jarvis[, ]+)?(?:zera|zerar|limpa|limpar|reseta|resetar)\s+(?:o\s+)?cronometro$/.test(norm)){
+      stopwatch = { startedAt: 0, elapsedMs: 0, running: false };
+      persistTimers();
+      return v32Reply(text, "Cronômetro zerado, " + CONFIG.address + ".");
+    }
+    if(/cronometro/.test(norm) && /(quanto|tempo)/.test(norm)){
+      const elapsed = stopwatch.elapsedMs + (stopwatch.running ? Date.now() - stopwatch.startedAt : 0);
+      return v32Reply(text, elapsed
+        ? "O cronômetro está em " + durationText(elapsed) + ", " + CONFIG.address + "."
+        : "O cronômetro está zerado, " + CONFIG.address + ".");
+    }
+    // Quanto falta
+    const left = norm.match(/^(?:jarvis[, ]+)?quanto\s+(?:tempo\s+)?falta\s+(?:no|para o|pro)\s+timer\s*(.*)$/);
+    if(left){
+      const q = (left[1] || "").trim().replace(/^(do|da|de)\s+/, "");
+      const t = q ? timersState.find(function(x){ return normalize(x.name || "").indexOf(q) !== -1; }) : timersState[0];
+      if(!t) return v32Reply(text, "Não há timer rodando, " + CONFIG.address + ".");
+      return v32Reply(text, "Faltam " + durationText(t.endsAt - Date.now()) + " no timer"
+        + (t.name ? " " + t.name : "") + ", " + CONFIG.address + ".");
+    }
+    // Cancelar
+    const cancel = norm.match(/^(?:jarvis[, ]+)?(?:cancela|cancelar|para|parar|apaga|apagar)\s+(?:o\s+)?timer\s*(.*)$/);
+    if(cancel){
+      const q = (cancel[1] || "").trim().replace(/^(do|da|de)\s+/, "");
+      const t = q ? timersState.find(function(x){ return normalize(x.name || "").indexOf(q) !== -1; }) : timersState[0];
+      if(!t) return v32Reply(text, "Não encontrei esse timer, " + CONFIG.address + ".");
+      timersState = timersState.filter(function(x){ return x.id !== t.id; });
+      persistTimers();
+      return v32Reply(text, "Timer" + (t.name ? " " + t.name : "") + " cancelado, " + CONFIG.address + ".");
+    }
+    // Listar
+    if(/^(?:jarvis[, ]+)?(?:meus\s+)?timers$/.test(norm)){
+      if(!timersState.length) return v32Reply(text, "Nenhum timer rodando, " + CONFIG.address + ".");
+      return v32Reply(text, "Timers rodando, " + CONFIG.address + ": " + timersState.map(function(t){
+        return (t.name || "timer") + ", faltam " + durationText(t.endsAt - Date.now());
+      }).join("; ") + ".");
+    }
+    // Criar: "timer de 10 minutos" / "timer do forno 30 minutos" /
+    // "coloca um timer de 1 hora e meia" / "timer de 1 hora e meia para o bolo"
+    const create = norm.match(/^(?:jarvis[, ]+)?(?:coloca|colocar|cria|criar|inicia|iniciar|liga|ligar|ativa|ativar|poe|botar)?\s*(?:um\s+)?timer\b\s*(.*)$/);
+    if(create){
+      const rest = create[1].trim();
+      const ms = parseDurationMs(rest);
+      if(!ms) return v32Reply(text, "Timer de quanto tempo, " + CONFIG.address + "? Diga, por exemplo: timer de 10 minutos.");
+      let name = rest
+        .replace(/(\d+(?:[.,]\d+)?)\s*(horas?|h|minutos?|min|segundos?|seg|s)\b/g, " ")
+        .replace(/\b(meia hora|e meia|de|do|da|para|pra|o|a)\b/g, " ")
+        .replace(/\s+/g, " ").trim();
+      if(name.length > 30) name = name.slice(0, 30).trim();
+      const timer = {
+        id: "tim" + Date.now() + Math.floor(Math.random() * 1000),
+        name: name ? name.charAt(0).toUpperCase() + name.slice(1) : "",
+        endsAt: Date.now() + ms
+      };
+      timersState.push(timer);
+      persistTimers();
+      return v32Reply(text, "Timer" + (timer.name ? " " + timer.name : "") + " de " + durationText(ms)
+        + " iniciado, " + CONFIG.address + ". Aviso falando quando terminar, comigo aberta.");
+    }
+    return false;
+  }
+
+  /* ---------- Lista de compras / lista rápida ---------- */
+  const SHOPPING_LS_KEY = "jarvis_shopping_list";
+  let shoppingState = loadGenericState(SHOPPING_LS_KEY);
+  const shoppingSaveTimer = { t: null };
+  let pendingClearListUntil = 0;
+  function persistShopping(){
+    shoppingState.items = shoppingState.items.slice(0, 120);
+    try{ localStorage.setItem(SHOPPING_LS_KEY, JSON.stringify(shoppingState)); }catch(e){}
+    genericCloudSave(SHOPPING_DOC_ID, function(){
+      return { items: shoppingState.items, deleted: shoppingState.deleted, seeded: shoppingState.seeded };
+    }, shoppingSaveTimer);
+    renderShopping();
+  }
+  function addShoppingItem(label){
+    const item = {
+      id: "shop" + Date.now() + Math.floor(Math.random() * 1000),
+      text: label, done: false, updatedAt: Date.now()
+    };
+    shoppingState.items.push(item);
+    persistShopping();
+    return item;
+  }
+  function renderShopping(){
+    const list = document.getElementById("shopping-list");
+    const count = document.getElementById("shopping-count");
+    if(!list) return;
+    const open = shoppingState.items.filter(function(i){ return !i.done; }).length;
+    if(count) count.textContent = shoppingState.items.length
+      ? open + " para comprar" : "";
+    if(!shoppingState.items.length){
+      list.innerHTML = "<div class=\"reminders-empty\">Lista vazia. Diga \"adiciona leite na lista\".</div>";
+      return;
+    }
+    list.innerHTML = shoppingState.items.map(function(i){
+      return "<div class=\"shop-item" + (i.done ? " done" : "") + "\">"
+        + "<button type=\"button\" class=\"shop-check\" data-shop-toggle=\"" + esc(i.id) + "\" title=\"Marcar comprado\">" + (i.done ? "✓" : "○") + "</button>"
+        + "<span class=\"shop-text\">" + esc(i.text) + "</span>"
+        + "<button type=\"button\" class=\"reminder-del\" data-shop-del=\"" + esc(i.id) + "\" title=\"Tirar da lista\">✕</button>"
+        + "</div>";
+    }).join("");
+    list.querySelectorAll("[data-shop-toggle]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        const item = shoppingState.items.find(function(x){ return x.id === btn.getAttribute("data-shop-toggle"); });
+        if(item){ item.done = !item.done; item.updatedAt = Date.now(); persistShopping(); }
+      });
+    });
+    list.querySelectorAll("[data-shop-del]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        const id = btn.getAttribute("data-shop-del");
+        shoppingState.items = shoppingState.items.filter(function(x){ return x.id !== id; });
+        if(shoppingState.deleted.indexOf(id) === -1) shoppingState.deleted.push(id);
+        persistShopping();
+      });
+    });
+  }
+  function handleListCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    if(pendingClearListUntil > Date.now() && /^(?:jarvis[, ]+)?(?:confirma|confirmar|sim|pode limpar|limpa mesmo)$/.test(norm)){
+      pendingClearListUntil = 0;
+      shoppingState.items.forEach(function(i){
+        if(shoppingState.deleted.indexOf(i.id) === -1) shoppingState.deleted.push(i.id);
+      });
+      shoppingState.items = [];
+      persistShopping();
+      return v32Reply(text, "Lista limpa, " + CONFIG.address + ".");
+    }
+    if(/^(?:jarvis[, ]+)?(?:limpa|limpar|apaga|apagar)\s+(?:a\s+)?lista(?:\s+de\s+compras)?$/.test(norm)){
+      if(!shoppingState.items.length) return v32Reply(text, "A lista já está vazia, " + CONFIG.address + ".");
+      pendingClearListUntil = Date.now() + 20000;
+      return v32Reply(text, "Limpar a lista inteira, " + CONFIG.address + "? Diga \"confirma\" para apagar os "
+        + shoppingState.items.length + " itens.");
+    }
+    if(/^(?:jarvis[, ]+)?(?:o que tem |mostra |me fala )?(?:na\s+)?(?:minha\s+)?lista(?:\s+de\s+compras)?$/.test(norm)){
+      const open = shoppingState.items.filter(function(i){ return !i.done; });
+      if(!shoppingState.items.length) return v32Reply(text, "Sua lista está vazia, " + CONFIG.address + ".");
+      if(!open.length) return v32Reply(text, "Tudo comprado, " + CONFIG.address + ". Nada pendente na lista.");
+      scrollToPanel("shopping-panel");
+      return v32Reply(text, "Na sua lista, " + CONFIG.address + ": "
+        + open.map(function(i){ return i.text; }).join(", ") + ".");
+    }
+    const add = norm.match(/^(?:jarvis[, ]+)?(?:adiciona|adicionar|coloca|colocar|poe|botar|inclui|incluir)\s+(.+?)\s+(?:na|a|à)\s+lista(?:\s+de\s+compras)?$/);
+    if(add){
+      const label = add[1].trim().replace(/^(o|a|os|as)\s+/, "");
+      if(!label) return v32Reply(text, "Adicionar o quê na lista, " + CONFIG.address + "?");
+      const pretty = label.charAt(0).toUpperCase() + label.slice(1);
+      const exists = shoppingState.items.some(function(i){ return !i.done && normalize(i.text) === normalize(pretty); });
+      if(exists) return v32Reply(text, pretty + " já está na lista, " + CONFIG.address + ".");
+      addShoppingItem(pretty);
+      return v32Reply(text, pretty + " na lista, " + CONFIG.address + ".");
+    }
+    const remove = norm.match(/^(?:jarvis[, ]+)?(?:tira|tirar|remove|remover|apaga|apagar|exclui|excluir)\s+(.+?)\s+(?:da|de)\s+lista(?:\s+de\s+compras)?$/);
+    if(remove){
+      const q = remove[1].trim().replace(/^(o|a|os|as)\s+/, "");
+      const target = shoppingState.items.find(function(i){ return normalize(i.text).indexOf(q) !== -1; });
+      if(!target) return v32Reply(text, "Não encontrei " + q + " na lista, " + CONFIG.address + ".");
+      shoppingState.items = shoppingState.items.filter(function(i){ return i.id !== target.id; });
+      if(shoppingState.deleted.indexOf(target.id) === -1) shoppingState.deleted.push(target.id);
+      persistShopping();
+      return v32Reply(text, target.text + " fora da lista, " + CONFIG.address + ".");
+    }
+    const bought = norm.match(/^(?:jarvis[, ]+)?(?:marca|marcar|comprei|ja comprei)\s+(?:o\s+|a\s+)?(.+?)(?:\s+como\s+comprad[oa])?$/);
+    if(bought && shoppingState.items.some(function(i){ return normalize(i.text).indexOf(bought[1].trim()) !== -1; })){
+      const q = bought[1].trim();
+      const target = shoppingState.items.find(function(i){ return normalize(i.text).indexOf(q) !== -1; });
+      target.done = true; target.updatedAt = Date.now();
+      persistShopping();
+      return v32Reply(text, target.text + " marcado como comprado, " + CONFIG.address + ".");
+    }
+    return false;
+  }
+
+  /* ---------- Histórico da conversa (só neste aparelho) ---------- */
+  const HISTORY_LS_KEY = "jarvis_history";
+  let historyState = [];
+  let historyOpen = false;
+  let historyClearArmed = false;
+  function loadHistory(){
+    try{
+      const p = JSON.parse(localStorage.getItem(HISTORY_LS_KEY) || "[]");
+      if(Array.isArray(p)) historyState = p.filter(function(h){ return h && h.role && h.text; }).slice(-80);
+    }catch(e){}
+  }
+  function recordHistory(role, text){
+    const clean = String(text || "").trim();
+    if(!clean) return;
+    const last = historyState[historyState.length - 1];
+    if(last && last.role === role && last.text === clean) return;
+    // Briefing/rotina em partes: junta as falas seguidas num registro só.
+    if(role === "assistant" && briefingActive && last && last.role === "assistant"
+      && Date.now() - last.at < 120000){
+      last.text += " " + clean;
+      last.at = Date.now();
+    } else {
+      historyState.push({ role: role, text: clean.slice(0, 1200), at: Date.now() });
+    }
+    historyState = historyState.slice(-80);
+    try{ localStorage.setItem(HISTORY_LS_KEY, JSON.stringify(historyState)); }catch(e){}
+    if(historyOpen) renderHistory();
+  }
+  function renderHistory(){
+    const list = document.getElementById("history-list");
+    if(!list) return;
+    const search = document.getElementById("history-search");
+    const q = search ? normalize(search.value.trim()) : "";
+    const items = historyState.filter(function(h){
+      return !q || normalize(h.text).indexOf(q) !== -1;
+    }).slice(-40).reverse();
+    if(!items.length){
+      list.innerHTML = "<div class=\"reminders-empty\">" + (q ? "Nada encontrado no histórico." : "Nenhuma conversa registrada ainda neste aparelho.") + "</div>";
+      return;
+    }
+    list.innerHTML = items.map(function(h){
+      const d = new Date(h.at);
+      const when = ("0" + d.getDate()).slice(-2) + "/" + ("0" + (d.getMonth() + 1)).slice(-2)
+        + " " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+      return "<div class=\"history-item " + h.role + "\">"
+        + "<span class=\"history-who\">" + (h.role === "user" ? "Você" : esc(CONFIG.name)) + " · " + when + "</span>"
+        + "<span class=\"history-text\">" + esc(h.text) + "</span></div>";
+    }).join("");
+  }
+
+  function initV32(){
+    seedRoutines();
+    loadTimers();
+    loadHistory();
+    renderRoutines();
+    renderShopping();
+    renderTimers();
+    genericCloudLoad(ROUTINES_DOC_ID, routinesState, persistRoutines);
+    genericCloudLoad(SHOPPING_DOC_ID, shoppingState, persistShopping);
+    // Contagem regressiva dos timers/cronômetro na tela (1s, só visual;
+    // o aviso de término também passa pela vigia da autonomia).
+    if(timersInterval) clearInterval(timersInterval);
+    timersInterval = setInterval(function(){
+      if(timersState.length || stopwatch.running){
+        renderTimers();
+        checkTimers();
+      }
+      if(carModeOpen) renderCarMode();
+    }, 1000);
+    const routineAddBtn = document.getElementById("routine-add-btn");
+    const routineInput = document.getElementById("routine-input");
+    if(routineAddBtn && routineInput){
+      const submitRoutine = function(){
+        const v = routineInput.value.trim();
+        if(!v) return;
+        routineInput.value = "";
+        processCommand("Cria rotina " + v);
+      };
+      routineAddBtn.addEventListener("click", submitRoutine);
+      routineInput.addEventListener("keydown", function(e){ if(e.key === "Enter") submitRoutine(); });
+    }
+    const shopAddBtn = document.getElementById("shopping-add-btn");
+    const shopInput = document.getElementById("shopping-input");
+    if(shopAddBtn && shopInput){
+      const submitShop = function(){
+        const v = shopInput.value.trim();
+        if(!v) return;
+        shopInput.value = "";
+        addShoppingItem(v.charAt(0).toUpperCase() + v.slice(1));
+      };
+      shopAddBtn.addEventListener("click", submitShop);
+      shopInput.addEventListener("keydown", function(e){ if(e.key === "Enter") submitShop(); });
+    }
+    const carOpenBtn = document.getElementById("car-mode-btn");
+    if(carOpenBtn) carOpenBtn.addEventListener("click", openCarMode);
+    const carCloseBtn = document.getElementById("car-close-btn");
+    if(carCloseBtn) carCloseBtn.addEventListener("click", closeCarMode);
+    const carTalkBtn = document.getElementById("car-talk-btn");
+    if(carTalkBtn) carTalkBtn.addEventListener("click", armCommand);
+    const carStopBtn = document.getElementById("car-stop-btn");
+    if(carStopBtn) carStopBtn.addEventListener("click", function(){
+      const stop = document.getElementById("stop-btn");
+      if(stop) stop.click();
+    });
+    const historyToggle = document.getElementById("history-toggle");
+    if(historyToggle){
+      historyToggle.addEventListener("click", function(){
+        historyOpen = !historyOpen;
+        const body = document.getElementById("history-body");
+        if(body) body.style.display = historyOpen ? "block" : "none";
+        historyToggle.setAttribute("aria-expanded", historyOpen ? "true" : "false");
+        historyToggle.classList.toggle("open", historyOpen);
+        if(historyOpen) renderHistory();
+      });
+    }
+    const historySearch = document.getElementById("history-search");
+    if(historySearch) historySearch.addEventListener("input", renderHistory);
+    const historyClear = document.getElementById("history-clear-btn");
+    if(historyClear){
+      historyClear.addEventListener("click", function(){
+        if(!historyClearArmed){
+          historyClearArmed = true;
+          historyClear.textContent = "Toque de novo para apagar";
+          setTimeout(function(){
+            historyClearArmed = false;
+            historyClear.textContent = "Limpar histórico";
+          }, 4000);
+          return;
+        }
+        historyClearArmed = false;
+        historyClear.textContent = "Limpar histórico";
+        historyState = [];
+        try{ localStorage.removeItem(HISTORY_LS_KEY); }catch(e){}
+        renderHistory();
+      });
+    }
+  }
+
+
   /* ===================== BOOT / ATIVAÇÃO ===================== */
   let appInitialized = false; // true depois que o app abre (ativação ou desbloqueio)
   window.addEventListener("load", function(){
@@ -2862,6 +3660,7 @@
     initVoices();
     initRecognition();
     initLiveMode(); // escuta contínua (se já permitida), cartões vivos, lembretes
+    initV32(); // rotinas, modo carro, timers, lista e histórico (v3.2)
     renderGraph();
     initAgentsUI();
     renderThoughts();
@@ -3121,6 +3920,7 @@
 
   function speak(text, onDone){
     document.getElementById("resp-line").textContent = text;
+    recordHistory("assistant", text);
     stopCloudAudio();
     if(getTtsEngine() === "gemini"){ geminiSpeak(text, onDone); return; }
     if(getTtsEngine() === "google"){ cloudSpeak(text, onDone); return; }
@@ -4076,7 +4876,9 @@
     ironman:  { label: "Vermelho Iron Man", accent: "#ff5547", accent2: "#ffb347" },
     matrix:   { label: "Verde Matrix", accent: "#10b981", accent2: "#2dd4ff" },
     roxo:     { label: "Roxo", accent: "#a855f7", accent2: "#ec4899" },
-    dourado:  { label: "Dourado", accent: "#f59e0b", accent2: "#f97316" }
+    dourado:  { label: "Dourado", accent: "#f59e0b", accent2: "#f97316" },
+    weesstech:{ label: "Verde Weesstech", accent: "#c9f24b", accent2: "#2f9e6e" },
+    stark:    { label: "Vermelho Stark", accent: "#ff3b30", accent2: "#ffd60a" }
   };
   const THEME_KEY = "jarvis_theme";
   const VOICE_KEY = "jarvis_voice_uri";
@@ -5573,6 +6375,7 @@
   }
 
   function processCommand(text){
+    recordHistory("user", text);
     document.getElementById("said-line").textContent = '"' + text + '"';
     document.getElementById("resp-line").textContent = "";
 
@@ -5610,6 +6413,12 @@
     if(handleLiveCommand(text)){ triageMode = false; return; }
     if(handleReminderCommand(text)){ triageMode = false; return; }
     if(handleLearnCommand(text)){ triageMode = false; return; }
+
+    // v3.2: rotinas, modo carro, timer/cronômetro e lista — tudo local.
+    if(handleRoutineCommand(text)){ triageMode = false; return; }
+    if(handleCarCommand(text)){ triageMode = false; return; }
+    if(handleTimerCommand(text)){ triageMode = false; return; }
+    if(handleListCommand(text)){ triageMode = false; return; }
 
     const key = localStorage.getItem("gemini_key");
     if(!key){
