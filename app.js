@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "30.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "31.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -43,6 +43,8 @@
     if(bootName) bootName.textContent = upper;
     const actName = document.querySelector(".act-name");
     if(actName) actName.textContent = upper;
+    const lockName = document.querySelector(".lock-name");
+    if(lockName) lockName.textContent = upper;
     const hint = document.querySelector(".act-hint");
     if(hint){
       const w = CONFIG.wakeWord.replace(/\b\w/g, function(c){ return c.toUpperCase(); });
@@ -189,13 +191,17 @@
   }
 
   /* ===================== BOOT / ATIVAÇÃO ===================== */
+  let appInitialized = false; // true depois que o app abre (ativação ou desbloqueio)
   window.addEventListener("load", function(){
     setTimeout(function(){
       const boot = document.getElementById("boot-screen");
       boot.classList.add("fade-out");
       setTimeout(function(){
         boot.style.display = "none";
-        document.getElementById("activation-screen").style.display = "flex";
+        // Com a tela de desbloqueio ativada (e ainda não desbloqueada nesta
+        // aba), ela aparece antes da ativação; desligada, o fluxo é o de sempre.
+        if(shouldShowLock()){ showLockScreen(); }
+        else { document.getElementById("activation-screen").style.display = "flex"; }
       }, 700);
     }, 2200);
   });
@@ -203,6 +209,7 @@
   document.getElementById("activate-btn").addEventListener("click", function(){
     document.getElementById("activation-screen").style.display = "none";
     document.getElementById("app").style.display = "block";
+    appInitialized = true;
     initApp();
     getAudioContext(); // libera o áudio do navegador já no toque de ativação
     setBusy(true);
@@ -348,6 +355,46 @@
       const cur = getSavedTheme();
       applyTheme({ name: "custom", accent: cur.accent, accent2: this.value });
       cloudSaveSettings();
+    });
+    // Tela de desbloqueio: ativada/animação sincronizam com a nuvem;
+    // o PIN fica só neste aparelho (hash no localStorage).
+    document.getElementById("lock-enabled-input").addEventListener("change", function(){
+      try{ localStorage.setItem(LOCK_ENABLED_KEY, this.checked ? "1" : "0"); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("lock-style-select").addEventListener("change", function(){
+      if(LOCK_STYLES.indexOf(this.value) === -1) return;
+      try{ localStorage.setItem(LOCK_STYLE_KEY, this.value); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("lock-pin-set-btn").addEventListener("click", function(){
+      const input = document.getElementById("lock-pin-input");
+      const pin = input.value.trim();
+      const status = document.getElementById("lock-pin-status");
+      if(!/^\d{4,6}$/.test(pin)){
+        if(status){ status.textContent = "PIN PRECISA TER DE 4 A 6 DÍGITOS"; status.className = "key-status no"; }
+        return;
+      }
+      hashLockPin(pin).then(function(hash){
+        try{
+          localStorage.setItem(LOCK_PIN_HASH_KEY, hash);
+          localStorage.setItem(LOCK_PIN_LEN_KEY, String(pin.length));
+        }catch(e){}
+        input.value = "";
+        updateLockPinStatus();
+      }).catch(function(){});
+    });
+    document.getElementById("lock-pin-remove-btn").addEventListener("click", function(){
+      try{
+        localStorage.removeItem(LOCK_PIN_HASH_KEY);
+        localStorage.removeItem(LOCK_PIN_LEN_KEY);
+      }catch(e){}
+      document.getElementById("lock-pin-input").value = "";
+      updateLockPinStatus();
+    });
+    document.getElementById("lock-test-btn").addEventListener("click", function(){
+      closeSettingsModal();
+      lockNow();
     });
     applyAdminMode();
 
@@ -657,6 +704,474 @@
     }
   }
 
+  /* ===================== TELA DE DESBLOQUEIO (HUD) ===================== */
+  // Trava visual estilo HUD ao abrir o Jarvis, inspirada nas telas de
+  // desbloqueio dos assistentes de ficção: 4 animações (Clássico, Iris,
+  // Dossiê e Corredor com câmera), código PIN opcional e detecção de rosto.
+  // É uma trava de tela — a página continua pública, então não substitui a
+  // senha do aparelho. O PIN é guardado só como hash (SHA-256) neste
+  // aparelho e NUNCA vai para a nuvem, igual às chaves de API. Sem PIN
+  // definido, basta tocar em Desbloquear — ninguém fica preso do lado de fora.
+  const LOCK_ENABLED_KEY = "jarvis_lock_enabled";
+  const LOCK_STYLE_KEY = "jarvis_lock_style";
+  const LOCK_PIN_HASH_KEY = "jarvis_lock_pin_hash";
+  const LOCK_PIN_LEN_KEY = "jarvis_lock_pin_len";
+  const LOCK_STYLES = ["classico", "iris", "dossie", "corredor"];
+  let lockVisible = false;
+  let lockGranting = false;
+  let lockEnteredPin = "";
+  let lockFailures = 0;
+  let lockStatusTimer = null;
+  let lockTypeTimer = null;
+  let lockStream = null;
+  let lockDetectTimer = null;
+  let lockFaceSince = 0;
+  let lockCameraBusy = false;
+  let lockDetectorPromise = null;
+
+  function getLockEnabled(){
+    try{ return localStorage.getItem(LOCK_ENABLED_KEY) !== "0"; }catch(e){ return true; }
+  }
+  function getLockStyle(){
+    try{
+      const s = localStorage.getItem(LOCK_STYLE_KEY);
+      if(LOCK_STYLES.indexOf(s) !== -1) return s;
+    }catch(e){}
+    return "classico";
+  }
+  function getLockPinHash(){
+    try{ return localStorage.getItem(LOCK_PIN_HASH_KEY) || ""; }catch(e){ return ""; }
+  }
+  function getLockPinLen(){
+    try{
+      const n = parseInt(localStorage.getItem(LOCK_PIN_LEN_KEY), 10);
+      if(n >= 4 && n <= 6) return n;
+    }catch(e){}
+    return 0;
+  }
+  function shouldShowLock(){
+    if(!getLockEnabled()) return false;
+    try{ if(sessionStorage.getItem("jarvis_unlocked") === "1") return false; }catch(e){}
+    return true;
+  }
+  // SHA-256 quando o navegador oferece (contexto seguro); reserva simples
+  // para a trava nunca quebrar fora dele.
+  function hashLockPin(pin){
+    try{
+      if(window.crypto && crypto.subtle && window.TextEncoder){
+        return crypto.subtle.digest("SHA-256", new TextEncoder().encode("jarvis-lock:" + pin)).then(function(buf){
+          return Array.from(new Uint8Array(buf)).map(function(b){
+            return ("0" + b.toString(16)).slice(-2);
+          }).join("");
+        });
+      }
+    }catch(e){}
+    let h1 = 5381, h2 = 52711;
+    const s = "jarvis-lock:" + pin;
+    for(let i = 0; i < s.length; i++){
+      h1 = ((h1 * 33) ^ s.charCodeAt(i)) >>> 0;
+      h2 = ((h2 * 31) ^ s.charCodeAt(i)) >>> 0;
+    }
+    return Promise.resolve("reserva-" + h1.toString(16) + "-" + h2.toString(16));
+  }
+  function updateLockPinStatus(){
+    const el = document.getElementById("lock-pin-status");
+    if(!el) return;
+    if(getLockPinHash()){ el.textContent = "PIN DEFINIDO NESTE APARELHO"; el.className = "key-status ok"; }
+    else { el.textContent = "SEM PIN"; el.className = "key-status no"; }
+  }
+
+  function lockSetStatus(text, cls){
+    const el = document.getElementById("lock-status");
+    if(!el) return;
+    el.textContent = text;
+    el.className = cls || "";
+  }
+  function lockSetMsg(text){
+    const el = document.getElementById("lock-msg");
+    if(el) el.textContent = text || "";
+  }
+  // Frases de varredura que giram enquanto aguarda a identificação.
+  function startLockStatusCycle(phrases){
+    stopLockStatusCycle();
+    let i = 0;
+    lockSetStatus(phrases[0]);
+    lockStatusTimer = setInterval(function(){
+      if(!lockVisible || lockGranting) return;
+      i = (i + 1) % phrases.length;
+      lockSetStatus(phrases[i]);
+    }, 1700);
+  }
+  function stopLockStatusCycle(){
+    if(lockStatusTimer){ clearInterval(lockStatusTimer); lockStatusTimer = null; }
+  }
+
+  function buildLockVisual(style){
+    const visual = document.getElementById("lock-visual");
+    if(!visual) return;
+    if(lockTypeTimer){ clearInterval(lockTypeTimer); lockTypeTimer = null; }
+    if(style === "iris"){
+      visual.innerHTML =
+        '<div class="lock-ticks"></div>'
+        + '<div class="lock-ticks t2"></div>'
+        + '<div class="lock-ring r2"></div>'
+        + '<div class="lock-pupil"></div>'
+        + '<div class="lock-scanline"></div>';
+    } else if(style === "dossie"){
+      visual.innerHTML =
+        '<div class="lock-dossie">'
+        + '<div class="lock-dossie-head"><div class="lock-dossie-avatar"></div><span>DOSSIÊ DE IDENTIFICAÇÃO</span></div>'
+        + '<div id="lock-dossie-body"></div>'
+        + '</div>';
+      typeLockDossie();
+    } else if(style === "corredor"){
+      visual.innerHTML =
+        '<div class="lock-ring r1"></div>'
+        + '<div class="lock-ring r3"></div>'
+        + '<div class="lock-core"></div>';
+    } else { // classico
+      visual.innerHTML =
+        '<div class="lock-ring r1"></div>'
+        + '<div class="lock-ring r2"></div>'
+        + '<div class="lock-ring r3"></div>'
+        + '<div class="lock-sweep"></div>'
+        + '<div class="lock-core"></div>';
+    }
+  }
+  // Dossiê: linhas de dados aparecendo como terminal, com cursor piscando.
+  function typeLockDossie(){
+    const body = document.getElementById("lock-dossie-body");
+    if(!body) return;
+    const now = new Date();
+    const pad = function(n){ return ("0" + n).slice(-2); };
+    const lines = [
+      "SISTEMA: " + CONFIG.name.toUpperCase(),
+      "USUÁRIO: WESLEY BARROS",
+      "LOCAL: SÃO PAULO — SP",
+      "DATA: " + pad(now.getDate()) + "/" + pad(now.getMonth() + 1) + "/" + now.getFullYear()
+        + " · " + pad(now.getHours()) + ":" + pad(now.getMinutes()),
+      "STATUS: VERIFICANDO IDENTIDADE...",
+      getLockPinHash() ? "AGUARDANDO CÓDIGO DE ACESSO" : "AGUARDANDO CONFIRMAÇÃO"
+    ];
+    const full = lines.join("\n");
+    let pos = 0;
+    body.textContent = "";
+    lockTypeTimer = setInterval(function(){
+      if(!lockVisible){ clearInterval(lockTypeTimer); lockTypeTimer = null; return; }
+      pos += 2;
+      if(pos >= full.length){
+        pos = full.length;
+        clearInterval(lockTypeTimer);
+        lockTypeTimer = null;
+        body.textContent = full;
+        const cursor = document.createElement("span");
+        cursor.className = "lock-cursor";
+        cursor.textContent = " ▊";
+        body.appendChild(cursor);
+        return;
+      }
+      body.textContent = full.slice(0, pos);
+    }, 24);
+  }
+
+  function renderLockDots(){
+    const dots = document.getElementById("lock-dots");
+    if(!dots) return;
+    const len = getLockPinLen();
+    dots.innerHTML = "";
+    for(let i = 0; i < len; i++){
+      const d = document.createElement("span");
+      d.className = "lock-dot" + (i < lockEnteredPin.length ? " filled" : "");
+      dots.appendChild(d);
+    }
+  }
+  function buildLockKeypad(){
+    const pad = document.getElementById("lock-keypad");
+    if(!pad || pad.children.length) return;
+    ["1","2","3","4","5","6","7","8","9","","0","apagar"].forEach(function(k){
+      if(k === ""){
+        pad.appendChild(document.createElement("span"));
+        return;
+      }
+      const b = document.createElement("button");
+      b.type = "button";
+      if(k === "apagar"){
+        b.className = "lock-key lock-key-wide";
+        b.textContent = "APAGAR";
+        b.setAttribute("aria-label", "Apagar último dígito");
+      } else {
+        b.className = "lock-key";
+        b.textContent = k;
+      }
+      b.addEventListener("click", function(){ lockKeyPress(k); });
+      pad.appendChild(b);
+    });
+  }
+  function lockKeyPress(k){
+    if(!lockVisible || lockGranting) return;
+    if(k === "apagar"){
+      lockEnteredPin = lockEnteredPin.slice(0, -1);
+      renderLockDots();
+      return;
+    }
+    if(lockEnteredPin.length >= getLockPinLen()) return;
+    lockEnteredPin += k;
+    renderLockDots();
+    if(lockEnteredPin.length === getLockPinLen()) checkLockPin();
+  }
+  function checkLockPin(){
+    const entered = lockEnteredPin;
+    hashLockPin(entered).then(function(hash){
+      if(!lockVisible || lockGranting) return;
+      if(hash === getLockPinHash()){
+        grantLockAccess();
+      } else {
+        lockFailures++;
+        lockEnteredPin = "";
+        renderLockDots();
+        stopLockStatusCycle();
+        lockSetStatus("ACESSO NEGADO", "denied");
+        const center = document.querySelector(".lock-center");
+        if(center){
+          center.classList.remove("lock-shake");
+          void center.offsetWidth; // reinicia a animação de tremida
+          center.classList.add("lock-shake");
+        }
+        if(lockFailures >= 3){
+          lockSetMsg("Esqueceu o PIN? Limpe os dados do site no navegador para redefinir.");
+        }
+        setTimeout(function(){
+          if(lockVisible && !lockGranting) startLockStatusCycle(lockStatusPhrases());
+        }, 1400);
+      }
+    }).catch(function(){});
+  }
+  function lockStatusPhrases(){
+    const style = getLockStyle();
+    if(style === "corredor") return ["PROCURANDO ROSTO...", "ANALISANDO TRAÇOS FACIAIS", "AGUARDANDO IDENTIFICAÇÃO"];
+    if(style === "iris") return ["ESCANEANDO ÍRIS...", "VERIFICANDO PADRÃO OCULAR", "AGUARDANDO IDENTIFICAÇÃO"];
+    if(style === "dossie") return ["CONSULTANDO DOSSIÊ...", "VERIFICANDO CREDENCIAIS", "AGUARDANDO IDENTIFICAÇÃO"];
+    return ["AGUARDANDO IDENTIFICAÇÃO", "VERIFICANDO CREDENCIAIS", "ANALISANDO ASSINATURA"];
+  }
+
+  /* ----- Corredor: câmera frontal + detecção de rosto (MediaPipe, CDN) ----- */
+  // A biblioteca só carrega quando o estilo Corredor aparece. Se a câmera
+  // for negada ou a biblioteca falhar, caixas HUD animadas assumem e o
+  // desbloqueio por PIN/toque continua funcionando normalmente.
+  function loadLockFaceDetector(){
+    if(lockDetectorPromise) return lockDetectorPromise;
+    lockDetectorPromise = import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs")
+      .then(function(vision){
+        return vision.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm")
+          .then(function(fileset){
+            const options = function(delegate){
+              return {
+                baseOptions: {
+                  modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+                  delegate: delegate
+                },
+                runningMode: "VIDEO",
+                minDetectionConfidence: 0.5
+              };
+            };
+            return vision.FaceDetector.createFromOptions(fileset, options("GPU"))
+              .catch(function(){ return vision.FaceDetector.createFromOptions(fileset, options("CPU")); });
+          });
+      });
+    // Se falhar, permite tentar de novo na próxima abertura da tela.
+    lockDetectorPromise.catch(function(){ lockDetectorPromise = null; });
+    return lockDetectorPromise;
+  }
+  function lockCameraFallback(msg){
+    const box = document.getElementById("lock-face-box");
+    if(box && lockVisible && getLockStyle() === "corredor"){
+      box.style.display = "block";
+      box.classList.remove("found");
+      box.classList.add("fallback");
+      box.style.width = "150px";
+      box.style.height = "150px";
+      box.style.left = "calc(50% - 75px)";
+      box.style.top = "18%";
+    }
+    if(msg) lockSetMsg(msg);
+  }
+  function startLockCamera(){
+    if(lockStream || lockCameraBusy) return;
+    const video = document.getElementById("lock-video");
+    if(!video || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      lockCameraFallback("Câmera indisponível neste aparelho — use o código ou toque em Desbloquear.");
+      return;
+    }
+    lockCameraBusy = true;
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
+      .then(function(stream){
+        lockCameraBusy = false;
+        if(!lockVisible || getLockStyle() !== "corredor"){
+          stream.getTracks().forEach(function(t){ t.stop(); });
+          return;
+        }
+        lockStream = stream;
+        video.srcObject = stream;
+        const playPromise = video.play();
+        if(playPromise && playPromise.catch) playPromise.catch(function(){});
+        loadLockFaceDetector()
+          .then(function(detector){ startLockDetection(detector); })
+          .catch(function(){
+            lockCameraFallback("Detecção de rosto indisponível agora — use o código ou toque em Desbloquear.");
+          });
+      })
+      .catch(function(){
+        lockCameraBusy = false;
+        lockCameraFallback("Câmera não autorizada — use o código ou toque em Desbloquear. Toque na tela para tentar a câmera de novo.");
+      });
+  }
+  function startLockDetection(detector){
+    stopLockDetection();
+    const video = document.getElementById("lock-video");
+    const box = document.getElementById("lock-face-box");
+    lockFaceSince = 0;
+    lockDetectTimer = setInterval(function(){
+      if(!lockVisible || lockGranting || getLockStyle() !== "corredor") return;
+      if(!video || video.readyState < 2 || !video.videoWidth) return;
+      let result = null;
+      try{ result = detector.detectForVideo(video, Date.now()); }catch(e){ return; }
+      const detections = (result && result.detections) || [];
+      if(!detections.length){
+        lockFaceSince = 0;
+        if(box) box.style.display = "none";
+        return;
+      }
+      const bb = detections[0].boundingBox;
+      if(!bb) return;
+      // Converte as coordenadas do vídeo (object-fit: cover + espelho)
+      // para a posição na tela.
+      const cw = window.innerWidth, ch = window.innerHeight;
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const scale = Math.max(cw / vw, ch / vh);
+      const offsetX = (cw - vw * scale) / 2;
+      const offsetY = (ch - vh * scale) / 2;
+      const w = bb.width * scale, h = bb.height * scale;
+      const left = cw - (offsetX + (bb.originX + bb.width) * scale);
+      const top = offsetY + bb.originY * scale;
+      if(box){
+        box.classList.remove("fallback");
+        box.style.display = "block";
+        box.style.left = left + "px";
+        box.style.top = top + "px";
+        box.style.width = w + "px";
+        box.style.height = h + "px";
+      }
+      const now = Date.now();
+      if(!lockFaceSince){
+        lockFaceSince = now;
+        stopLockStatusCycle();
+        lockSetStatus("ROSTO DETECTADO — VERIFICANDO");
+      } else if(now - lockFaceSince >= 1200){
+        if(box) box.classList.add("found");
+        grantLockAccess();
+      }
+    }, 160);
+  }
+  function stopLockDetection(){
+    if(lockDetectTimer){ clearInterval(lockDetectTimer); lockDetectTimer = null; }
+    lockFaceSince = 0;
+  }
+  function stopLockCamera(){
+    stopLockDetection();
+    if(lockStream){
+      try{ lockStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){}
+      lockStream = null;
+    }
+    const video = document.getElementById("lock-video");
+    if(video){ try{ video.srcObject = null; }catch(e){} }
+    const box = document.getElementById("lock-face-box");
+    if(box){ box.style.display = "none"; box.classList.remove("found", "fallback"); }
+  }
+
+  function showLockScreen(){
+    const screen = document.getElementById("lock-screen");
+    if(!screen) return;
+    const style = getLockStyle();
+    screen.className = "show lock-style-" + style;
+    lockVisible = true;
+    lockGranting = false;
+    lockEnteredPin = "";
+    lockFailures = 0;
+    lockSetMsg("");
+    applyIdentity();
+    buildLockVisual(style);
+    buildLockKeypad();
+    const hasPin = !!getLockPinHash();
+    document.getElementById("lock-dots").className = hasPin ? "show" : "";
+    document.getElementById("lock-keypad").className = hasPin ? "show" : "";
+    document.getElementById("lock-unlock-btn").className = hasPin ? "" : "show";
+    renderLockDots();
+    startLockStatusCycle(lockStatusPhrases());
+    if(style === "corredor") startLockCamera();
+  }
+  function hideLockScreen(){
+    const screen = document.getElementById("lock-screen");
+    lockVisible = false;
+    stopLockStatusCycle();
+    if(lockTypeTimer){ clearInterval(lockTypeTimer); lockTypeTimer = null; }
+    stopLockCamera();
+    if(screen){
+      screen.classList.add("fade-out");
+      setTimeout(function(){
+        if(lockVisible) return; // bloqueou de novo durante o fade — não apaga a tela
+        screen.className = "";
+        screen.style.display = "";
+      }, 650);
+    }
+  }
+  function grantLockAccess(){
+    if(lockGranting) return;
+    lockGranting = true;
+    stopLockStatusCycle();
+    stopLockDetection();
+    lockSetStatus("ACESSO CONCEDIDO", "granted");
+    lockSetMsg("");
+    try{ sessionStorage.setItem("jarvis_unlocked", "1"); }catch(e){}
+    setTimeout(function(){
+      hideLockScreen();
+      if(!appInitialized){
+        document.getElementById("activation-screen").style.display = "none";
+        document.getElementById("app").style.display = "block";
+        appInitialized = true;
+        initApp();
+        getAudioContext(); // o toque/código de desbloqueio libera o áudio
+        setBusy(true);
+        speak("Bem-vindo de volta, " + CONFIG.address + ".");
+      }
+    }, 900);
+  }
+  // Bloqueio manual (botão na barra superior e "Testar agora" nas
+  // configurações): mostra a tela na hora, mesmo se estiver desativada.
+  function lockNow(){
+    try{ sessionStorage.removeItem("jarvis_unlocked"); }catch(e){}
+    showLockScreen();
+  }
+  (function setupLockScreen(){
+    const unlockBtn = document.getElementById("lock-unlock-btn");
+    if(unlockBtn) unlockBtn.addEventListener("click", function(){
+      if(lockVisible && !getLockPinHash()) grantLockAccess();
+    });
+    const lockBtn = document.getElementById("lock-now-btn");
+    if(lockBtn) lockBtn.addEventListener("click", lockNow);
+    // No estilo Corredor, tocar na tela tenta a câmera de novo (o toque
+    // ajuda o navegador a liberar a permissão no celular).
+    const screen = document.getElementById("lock-screen");
+    if(screen) screen.addEventListener("click", function(){
+      if(lockVisible && getLockStyle() === "corredor" && !lockStream) startLockCamera();
+    });
+    // Teclado físico também digita o PIN (computador/notebook).
+    document.addEventListener("keydown", function(e){
+      if(!lockVisible || lockGranting || !getLockPinHash()) return;
+      if(/^\d$/.test(e.key)) lockKeyPress(e.key);
+      else if(e.key === "Backspace") lockKeyPress("apagar");
+    });
+  })();
+
   /* ===================== CONFIGURAÇÕES (cores, voz, tratamento) ===================== */
   const THEMES = {
     reator:   { label: "Azul Reator", accent: "#2fb8ff", accent2: "#8b5cf6" },
@@ -762,8 +1277,10 @@
       name: CONFIG.name, wakeWord: CONFIG.wakeWord, address: CONFIG.address,
       themeName: t.name, accent: t.accent, accent2: t.accent2,
       voiceUri: voiceUri, rate: getSavedRate(),
-      ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice()
-      // a chave do Google TTS NÃO vai para a nuvem (fica só no celular)
+      ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice(),
+      lockEnabled: getLockEnabled(), lockStyle: getLockStyle()
+      // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
+      // nuvem (ficam só no celular)
     };
     try{ if(window.firebase) s.updatedAt = firebase.firestore.FieldValue.serverTimestamp(); }catch(e){}
     return s;
@@ -803,6 +1320,12 @@
     }
     if(s.geminiVoice && typeof s.geminiVoice === "string" && GEMINI_VOICES.some(function(v){ return v.id === s.geminiVoice; })){
       try{ localStorage.setItem(GEMINI_VOICE_KEY, s.geminiVoice); }catch(e){}
+    }
+    if(typeof s.lockEnabled === "boolean"){
+      try{ localStorage.setItem(LOCK_ENABLED_KEY, s.lockEnabled ? "1" : "0"); }catch(e){}
+    }
+    if(s.lockStyle && LOCK_STYLES.indexOf(s.lockStyle) !== -1){
+      try{ localStorage.setItem(LOCK_STYLE_KEY, s.lockStyle); }catch(e){}
     }
     syncSettingsModal();
     if(!busy) setState("idle"); // atualiza o "AGUARDANDO EI JARVIS" com a palavra nova
@@ -892,6 +1415,13 @@
     if(gSel) gSel.value = getGoogleVoice();
     const tk = document.getElementById("google-tts-key-input");
     if(tk){ try{ tk.value = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){} }
+    const lockEnabledI = document.getElementById("lock-enabled-input");
+    if(lockEnabledI) lockEnabledI.checked = getLockEnabled();
+    const lockStyleSel = document.getElementById("lock-style-select");
+    if(lockStyleSel) lockStyleSel.value = getLockStyle();
+    const lockPinI = document.getElementById("lock-pin-input");
+    if(lockPinI) lockPinI.value = "";
+    updateLockPinStatus();
     updateTtsEngineUI();
     updateTtsKeyStatus();
     refreshVoiceList();

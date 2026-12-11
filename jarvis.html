@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v30.0 · REBUILD</div>
+    <div class="boot-version">v31.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -31,11 +31,32 @@
     <div class="act-hint">CLIQUE PARA INICIAR</div>
   </div>
 
+  <!-- ===== TELA DE DESBLOQUEIO (estilo HUD) ===== -->
+  <div id="lock-screen">
+    <video id="lock-video" autoplay muted playsinline></video>
+    <div class="lock-grid"></div>
+    <div class="lock-corner tl"></div>
+    <div class="lock-corner tr"></div>
+    <div class="lock-corner bl"></div>
+    <div class="lock-corner br"></div>
+    <div id="lock-face-box"><span class="lock-face-tag">ROSTO</span></div>
+    <div class="lock-center">
+      <div id="lock-visual"></div>
+      <div class="lock-name">JARVIS</div>
+      <div id="lock-status">AGUARDANDO IDENTIFICAÇÃO</div>
+      <div id="lock-dots"></div>
+      <div id="lock-keypad"></div>
+      <button id="lock-unlock-btn">DESBLOQUEAR</button>
+      <div id="lock-msg"></div>
+    </div>
+  </div>
+
   <!-- ===== APP ===== -->
   <div id="app">
     <div class="topbar">
       <div class="brand">JARVIS</div>
       <button id="admin-btn" class="icon-btn" title="Área do administrador">🔒</button>
+      <button id="lock-now-btn" class="icon-btn" title="Bloquear tela"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></button>
       <button id="settings-btn" class="icon-btn" title="Configurações" style="display:none">⚙️</button>
       <div class="key-row" id="key-row">
         <input id="api-key-input" type="password" placeholder="Cole sua chave da API do Google (Gemini)">
@@ -211,6 +232,28 @@
         <span id="google-status" class="key-status no">NÃO CONECTADO</span>
       </div>
       <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Lê Gmail, Agenda, Drive, Tarefas e Contatos — só os e-mails não lidos, os compromissos e tarefas de hoje e os arquivos recentes, para o resumo "Bom dia". Acesso só de leitura; o token fica só na memória e pode ser revogado quando quiser.</div>
+      <label>Tela de desbloqueio</label>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="lock-enabled-input" type="checkbox" style="width:auto"> Ativada
+        </label>
+        <select id="lock-style-select" style="width:auto;flex:1;min-width:150px">
+          <option value="classico">Animação: Clássico</option>
+          <option value="iris">Animação: Iris</option>
+          <option value="dossie">Animação: Dossiê</option>
+          <option value="corredor">Animação: Corredor (câmera)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+        <input id="lock-pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="PIN de 4 a 6 dígitos" autocomplete="off" style="flex:1;min-width:140px;width:auto">
+        <button id="lock-pin-set-btn" class="btn">Definir PIN</button>
+        <button id="lock-pin-remove-btn" class="btn">Remover PIN</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+        <button id="lock-test-btn" class="btn">Testar agora</button>
+        <span id="lock-pin-status" class="key-status no">SEM PIN</span>
+      </div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Trava visual estilo HUD ao abrir o Jarvis, com código PIN e, no estilo Corredor, detecção de rosto pela câmera. O PIN fica guardado só neste aparelho (nunca vai para a nuvem). Sem PIN definido, basta tocar em Desbloquear. É uma trava de tela, não substitui a senha do aparelho.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -238,6 +281,6 @@
     </div>
   </div>
 
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>
