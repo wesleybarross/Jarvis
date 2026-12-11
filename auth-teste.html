@@ -49,7 +49,7 @@
   <section class="card">
     <h2>E-mail que a regra vai exigir</h2>
     <label for="emailEsperado">Digite o e-mail Google do Wesley</label>
-    <input id="emailEsperado" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="nome@gmail.com">
+    <input id="emailEsperado" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="nome@gmail.com" value="wes.almeida.ba@gmail.com">
     <p class="hint">Usado só para sugerir a conta no login e para comparar com o e-mail do token. Não é salvo em lugar nenhum.</p>
   </section>
 
@@ -79,10 +79,16 @@
   </section>
 
   <section class="card">
+    <div class="head"><h2>Método A2 · Redirecionamento do Firebase</h2><span id="badgeA2" class="badge idle">Não testado</span></div>
+    <p class="hint">Mesmo login Google do Método A, mas saindo da página e voltando (sem popup). É o método indicado para o iPhone com o app na tela inicial.</p>
+    <div class="actions"><button id="btnA2" class="primary" type="button">Entrar com redirecionamento</button></div>
+  </section>
+
+  <section class="card">
     <div class="head"><h2>Método B · Login Google da Jarvis</h2><span id="badgeB" class="badge idle">Não testado</span></div>
     <p class="hint">Reaproveita o Client ID do Google que a Jarvis já usa e entrega o resultado ao Firebase com signInWithCredential. Pede só os escopos openid, e-mail e perfil.</p>
     <label for="clientId">Client ID do Google (OAuth)</label>
-    <input id="clientId" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxxxxxx.apps.googleusercontent.com">
+    <input id="clientId" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxxxxxx.apps.googleusercontent.com" value="862614255378-e600fv8qv1sgsbdt2fiem3o2ltsc6fio.apps.googleusercontent.com">
     <p id="clientHint" class="hint"></p>
     <div class="actions"><button id="btnB1" class="primary" type="button">B1 · Token do Google (como a Jarvis faz hoje)</button></div>
     <p class="hint">B2 · Botão oficial do Google (token de identidade):</p>
@@ -125,7 +131,7 @@
   var logLines = [];
   var envLines = [];
   var lastClaims = null;
-  var results = { A: "não testado", B1: "não testado", B2: "não testado" };
+  var results = { A: "não testado", A2: "não testado", B1: "não testado", B2: "não testado" };
 
   function $(id){ return document.getElementById(id); }
   function expectedEmail(){ return ($("emailEsperado").value || "").trim().toLowerCase(); }
@@ -243,7 +249,7 @@
   } else {
     setBadge("sessaoBadge", "bad", "Sem Firebase");
     $("sessao").textContent = "O Firebase Auth não está disponível.";
-    ["btnA", "btnB1", "btnSair"].forEach(function(id){ $(id).disabled = true; });
+    ["btnA", "btnA2", "btnB1", "btnSair"].forEach(function(id){ $(id).disabled = true; });
   }
 
   function succeeded(tag, badgeId, res){
@@ -272,6 +278,22 @@
       .catch(function(e){ failed("A", "badgeA", e); });
   });
 
+  /* ---------- Método A2 (redirecionamento) ---------- */
+  $("btnA2").addEventListener("click", function(){
+    if(!auth) return;
+    setBadge("badgeA2", "wait", "Saindo para o Google…");
+    log("A2: signInWithRedirect iniciado");
+    var provider = new firebase.auth.GoogleAuthProvider();
+    var want = expectedEmail();
+    if(want){ provider.setCustomParameters({ login_hint: want }); }
+    auth.signInWithRedirect(provider).catch(function(e){ failed("A2", "badgeA2", e); });
+  });
+  if(auth){
+    auth.getRedirectResult().then(function(res){
+      if(res && res.user){ succeeded("A2", "badgeA2", res); }
+    }).catch(function(e){ failed("A2", "badgeA2", e); });
+  }
+
   /* ---------- Método B ---------- */
   function getClientId(){ return ($("clientId").value || "").trim(); }
   var savedId = "";
@@ -280,7 +302,7 @@
     $("clientId").value = savedId;
     $("clientHint").textContent = "Preenchido com o Client ID que a Jarvis já guarda neste navegador.";
   } else {
-    $("clientHint").textContent = "Não achei o Client ID salvo aqui. Cole o mesmo que está nas configurações da Jarvis (Google).";
+    $("clientHint").textContent = "Pré-preenchido com o Client ID da Jarvis. Pode editar se precisar.";
   }
 
   function gisReady(){ return !!(window.google && google.accounts && google.accounts.oauth2); }
@@ -365,6 +387,7 @@
     out.push("");
     out.push("RESULTADOS");
     out.push("Método A (popup do Firebase): " + results.A);
+    out.push("Método A2 (redirecionamento do Firebase): " + results.A2);
     out.push("Método B1 (token do Google): " + results.B1);
     out.push("Método B2 (botão do Google): " + results.B2);
     if(lastClaims){
