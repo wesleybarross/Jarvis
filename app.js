@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "31.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "32.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -108,6 +108,7 @@
   let busy = false;
   let awaitingCommand = false;
   let briefingMode = false; // true só na chamada em que o usuário pediu o resumo do dia
+  let triageMode = false; // true só na chamada em que o usuário perguntou de e-mails/contas
   let selectedVoice = null;
   let recognition = null;
 
@@ -1762,16 +1763,49 @@
         return r.json();
       });
   }
+  // Limpa o trecho (snippet) do e-mail: tira entidades HTML e espaços
+  // repetidos e corta o tamanho, para o contexto não ficar gigante.
+  function cleanSnippet(s){
+    return String(s || "")
+      .replace(/&#39;/g, "'").replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+      .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ").trim().slice(0, 140);
+  }
+  // Uma linha de contexto por e-mail: assunto, remetente, data e trecho.
+  // É com isso que o Gemini faz a triagem (o que precisa de atenção e
+  // quais são contas/vencimentos, com valor e data se constarem).
+  function mailLine(d){
+    if(!d) return null;
+    const hs = (d.payload && d.payload.headers) || [];
+    let subj = "", from = "";
+    hs.forEach(function(h){ if(h.name === "Subject") subj = h.value; if(h.name === "From") from = h.value; });
+    from = from.replace(/<[^>]+>/g, "").replace(/"/g, "").trim();
+    let when = "";
+    const ts = Number(d.internalDate);
+    if(ts){
+      const dt = new Date(ts);
+      if(!isNaN(dt.getTime())) when = " (" + ("0" + dt.getDate()).slice(-2) + "/" + ("0" + (dt.getMonth() + 1)).slice(-2) + ")";
+    }
+    const snip = cleanSnippet(d.snippet);
+    return (subj || "Sem assunto").slice(0, 120) + (from ? " — de " + from : "") + when + (snip ? " — trecho: " + snip : "");
+  }
   function fetchGoogleBriefing(){
-    // Agenda de hoje + e-mails não lidos. Nunca trava o briefing: timeout de 8 s.
+    // Agenda de hoje + triagem de e-mails (não lidos + possíveis contas e
+    // vencimentos recentes) + Drive + Tarefas. Nunca trava o briefing:
+    // tudo em paralelo, com timeout de 8 s e falha silenciosa por fonte.
     if(!googleConnected()) return Promise.resolve();
     const parts = [];
     const now = new Date();
     const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    // Busca de contas/vencimentos nos e-mails recentes (o escopo
+    // gmail.readonly já cobre a busca; nenhum escopo novo é pedido).
+    const billsQuery = '(boleto OR fatura OR vencimento OR "vence em" OR cobrança) newer_than:14d';
     const work = Promise.all([
       googleFetch("/calendar/v3/calendars/primary/events?timeMin=" + encodeURIComponent(startDay.toISOString()) + "&timeMax=" + encodeURIComponent(endDay.toISOString()) + "&singleEvents=true&orderBy=startTime&maxResults=10").catch(function(){ return null; }),
-      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=5").catch(function(){ return null; }),
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=15").catch(function(){ return null; }),
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent(billsQuery) + "&maxResults=8").catch(function(){ return null; }),
       googleFetch("/drive/v3/files?pageSize=5&orderBy=modifiedTime desc&fields=files(name,modifiedTime)&q=trashed%3Dfalse").catch(function(){ return null; }),
       googleFetch("/tasks/v1/users/@me/lists").then(function(lists){
         const list = lists && lists.items && lists.items[0];
@@ -1779,13 +1813,7 @@
         return googleFetch("/tasks/v1/lists/" + list.id + "/tasks?showCompleted=false&maxResults=5");
       }).catch(function(){ return null; })
     ]).then(function(results){
-      const cal = results[0], mail = results[1], drive = results[2], tasks = results[3];
-      if(drive && drive.files && drive.files.length){
-        parts.push("Arquivos recentes no Drive: " + drive.files.map(function(f){ return f.name; }).join("; ") + ".");
-      }
-      if(tasks && tasks.items && tasks.items.length){
-        parts.push("Tarefas pendentes: " + tasks.items.map(function(t){ return t.title; }).join("; ") + ".");
-      }
+      const cal = results[0], mail = results[1], bills = results[2], drive = results[3], tasks = results[4];
       if(cal && cal.items){
         if(!cal.items.length) parts.push("Agenda de hoje livre, sem compromissos.");
         else {
@@ -1801,26 +1829,56 @@
           parts.push("Agenda de hoje: " + evs.join("; ") + ".");
         }
       }
-      if(mail){
-        const msgs = mail.messages || [];
-        if(!msgs.length){ parts.push("Nenhum e-mail não lido."); return; }
-        const details = msgs.slice(0, 5).map(function(m){
-          return googleFetch("/gmail/v1/users/me/messages/" + m.id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
-        });
-        return Promise.all(details).then(function(ds){
-          const lines = ds.map(function(d){
-            if(!d) return null;
-            const hs = (d.payload && d.payload.headers) || [];
-            let subj = "", from = "";
-            hs.forEach(function(h){ if(h.name === "Subject") subj = h.value; if(h.name === "From") from = h.value; });
-            from = from.replace(/<[^>]+>/g, "").replace(/"/g, "").trim();
-            return (subj || "Sem assunto") + (from ? " — de " + from : "");
+      const unreadMsgs = (mail && mail.messages) || [];
+      const billMsgs = (bills && bills.messages) || [];
+      const unreadIds = {};
+      unreadMsgs.forEach(function(m){ if(m && m.id) unreadIds[m.id] = true; });
+      // Junta os ids das duas buscas sem repetir: um e-mail pode ser
+      // não lido E conta ao mesmo tempo, mas o detalhe busca uma vez só.
+      const seen = {};
+      const ids = [];
+      unreadMsgs.concat(billMsgs).forEach(function(m){
+        if(m && m.id && !seen[m.id]){ seen[m.id] = true; ids.push(m.id); }
+      });
+      const finish = function(){
+        if(tasks && tasks.items && tasks.items.length){
+          parts.push("Tarefas pendentes: " + tasks.items.map(function(t){ return t.title; }).join("; ") + ".");
+        }
+        if(drive && drive.files && drive.files.length){
+          parts.push("Arquivos recentes no Drive: " + drive.files.map(function(f){ return f.name; }).join("; ") + ".");
+        }
+        liveGoogle = parts.length ? "DADOS DO GOOGLE — " + parts.join(" ") : "";
+      };
+      if(mail && !unreadMsgs.length) parts.push("Nenhum e-mail não lido.");
+      if(!ids.length){ finish(); return; }
+      const details = ids.map(function(id){
+        return googleFetch("/gmail/v1/users/me/messages/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
+      });
+      return Promise.all(details).then(function(ds){
+        const byId = {};
+        ds.forEach(function(d){ if(d && d.id) byId[d.id] = d; });
+        if(unreadMsgs.length){
+          const lines = unreadMsgs.map(function(m){ return mailLine(byId[m.id]); }).filter(Boolean);
+          // resultSizeEstimate é a estimativa do total de não lidos;
+          // nunca menor do que o que já foi buscado.
+          const total = Math.max(Number(mail.resultSizeEstimate) || 0, unreadMsgs.length);
+          if(lines.length){
+            if(total > lines.length){
+              parts.push("E-mails não lidos: cerca de " + total + " no total. Os " + lines.length + " mais recentes: " + lines.join("; ") + ".");
+            } else {
+              parts.push("E-mails não lidos (" + total + "): " + lines.join("; ") + ".");
+            }
+          }
+        }
+        if(billMsgs.length){
+          const lines = billMsgs.map(function(m){
+            const line = mailLine(byId[m.id]);
+            return line ? line + (unreadIds[m.id] ? " (não lido)" : "") : null;
           }).filter(Boolean);
-          if(lines.length) parts.push("E-mails não lidos (" + msgs.length + "): " + lines.join("; ") + ".");
-        });
-      }
-    }).then(function(){
-      liveGoogle = parts.length ? "DADOS DO GOOGLE — " + parts.join(" ") : "";
+          if(lines.length) parts.push("Possíveis contas e vencimentos nos e-mails dos últimos 14 dias: " + lines.join("; ") + ".");
+        }
+        finish();
+      });
     }).catch(function(){ /* mantém o briefing sem os dados do Google */ });
     const timeout = new Promise(function(res){ setTimeout(res, 8000); });
     return Promise.race([work, timeout]);
@@ -1922,17 +1980,28 @@
     ];
 
     // MODO BRIEFING DA MANHÃ — resumo do dia falado, usando só o contexto
-    // ao vivo e o Second Brain. Nunca inventa agenda, e-mail ou contas:
-    // a Jarvis ainda não tem acesso a eles.
+    // ao vivo e o Second Brain. Com o Google conectado, inclui a triagem
+    // dos e-mails (o que precisa de atenção) e o alerta de contas e
+    // vencimentos. Nunca inventa agenda, e-mail, conta, valor ou data.
     if(briefingMode){
       briefingMode = false;
-      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 8 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; ';
+      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 10 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; ';
       if(liveGoogle){
-        brief += 'os compromissos de hoje e os e-mails não lidos, usando apenas os DADOS DO GOOGLE; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens além dos dados informados.';
+        brief += 'os compromissos de hoje, usando apenas os DADOS DO GOOGLE; a triagem dos e-mails: diga quantos e-mails não lidos há no total, quantos deles precisam de atenção e por quê, nomeando o remetente e o assunto dos mais importantes (por exemplo cobranças, prazos, mensagens pessoais ou de trabalho), sem listar os e-mails comuns ou promocionais; se houver possíveis contas ou vencimentos nos dados, avise quais são, com valor e data de vencimento apenas quando constarem no assunto ou no trecho do e-mail; as tarefas pendentes, se houver; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas, valores, datas de vencimento ou mensagens além dos dados informados.';
       } else {
         brief += 'as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens: você não tem acesso à agenda nem ao e-mail do usuário — se ele perguntar por isso, diga com clareza que ainda não tem esse acesso.';
       }
       promptParts.push(brief);
+    }
+
+    // TRIAGEM DE E-MAILS — fora do briefing, quando a pergunta é sobre
+    // e-mails, contas ou vencimentos, responde com a mesma triagem,
+    // usando só os dados buscados (sem inventar valor nem data).
+    if(triageMode){
+      triageMode = false;
+      if(liveGoogle){
+        promptParts.push('TRIAGEM DE E-MAILS — ao responder sobre e-mails, contas ou vencimentos, use apenas os DADOS DO GOOGLE: diga quantos e-mails não lidos há no total, quais precisam de atenção e por quê, nomeando o remetente e o assunto dos mais importantes, e destaque possíveis contas ou vencimentos, com valor e data de vencimento apenas quando constarem no assunto ou no trecho do e-mail. Nunca invente valores, datas, remetentes ou contas que não estejam nos dados informados.');
+      }
     }
 
     return promptParts.join("\n\n");
@@ -1954,6 +2023,7 @@
     const key = localStorage.getItem("gemini_key");
     if(!key){
       briefingMode = false;
+      triageMode = false;
       setBusy(true);
       setState("thinking");
       speak("Ainda não tenho sua chave de API, " + CONFIG.address + ". Cole-a no campo no topo da tela, por favor.");
@@ -1967,8 +2037,15 @@
     // contatos/mercado/tecnologia), busca os dados antes de responder —
     // sem travar se alguma fonte falhar.
     const normCmd2 = normalize(text);
+    // Pergunta sobre e-mails/contas/vencimentos: busca os dados e pede a
+    // triagem na resposta (mesmo builder do briefing).
+    triageMode = !briefingMode && (
+      normCmd2.indexOf("email") !== -1 || normCmd2.indexOf("e-mail") !== -1
+      || normCmd2.indexOf("boleto") !== -1 || normCmd2.indexOf("fatura") !== -1
+      || normCmd2.indexOf("vencimento") !== -1 || normCmd2.indexOf("cobranca") !== -1
+      || normCmd2.indexOf("contas a pagar") !== -1 || normCmd2.indexOf("minhas contas") !== -1);
     const needsGoogle = briefingMode
-      || normCmd2.indexOf("email") !== -1 || normCmd2.indexOf("e-mail") !== -1
+      || triageMode
       || normCmd2.indexOf("agenda") !== -1 || normCmd2.indexOf("compromisso") !== -1
       || normCmd2.indexOf("reuniao") !== -1
       || normCmd2.indexOf("arquivo") !== -1 || normCmd2.indexOf("drive") !== -1
@@ -1995,6 +2072,10 @@
   }
 
   function callGemini(key){
+    // O briefing é mais longo (triagem + contas + notícias): captura o
+    // modo antes de buildSystemPrompt consumir a flag, para dar mais
+    // espaço de saída só nessa chamada e não cortar a fala no meio.
+    const isBriefing = briefingMode;
     const systemPrompt = buildSystemPrompt();
 
     // Mantém o histórico enxuto: no máximo as últimas 10 trocas (20 mensagens),
@@ -2028,7 +2109,7 @@
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: contents,
-        generationConfig: { temperature: 0.3, maxOutputTokens: 800 }
+        generationConfig: { temperature: 0.3, maxOutputTokens: isBriefing ? 1100 : 800 }
       }),
       signal: controller.signal
     })
