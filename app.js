@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.3"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -2872,6 +2872,32 @@
 
   /* ---------- Modo Carro / tela cheia HUD ---------- */
   let carModeOpen = false;
+  // v3.3 (CarPlay): a automação do app Atalhos do iPhone abre
+  // ?modo=carro (ou ?carro=1) quando o CarPlay conecta. O parâmetro é
+  // consumido uma vez e limpo da barra de endereço: recarregar a página
+  // não força o Modo Carro de novo, e sair dele não reentra sozinho na
+  // mesma sessão. A entrada só acontece DEPOIS do desbloqueio normal
+  // (rosto/botão/PIN) ou da ativação — a trava nunca é pulada.
+  let carModeUrlPending = false;
+  (function consumeCarModeUrlParam(){
+    try{
+      const params = new URLSearchParams(window.location.search);
+      const modo = (params.get("modo") || "").toLowerCase();
+      if(modo === "carro" || params.get("carro") === "1"){
+        carModeUrlPending = true;
+        params.delete("modo");
+        params.delete("carro");
+        const qs = params.toString();
+        window.history.replaceState(null, "", window.location.pathname
+          + (qs ? "?" + qs : "") + window.location.hash);
+      }
+    }catch(e){}
+  })();
+  function maybeEnterCarModeFromUrl(){
+    if(!carModeUrlPending) return;
+    carModeUrlPending = false; // consumido: não reentra nesta sessão
+    openCarMode(false); // sem gesto: escuta só conforme configuração/permissão
+  }
   let carTimer = null;
   let carWakeLock = null;
   function carNextEventText(){
@@ -2907,7 +2933,10 @@
       listen.classList.toggle("on", !!recognitionRunning);
     }
   }
-  function openCarMode(){
+  // fromGesture: botão/comando de voz dele (pode ligar a escuta e pedir
+  // o microfone). Entrada pelo link do CarPlay (false): escuta contínua
+  // só se já estiver ligada nas configurações e com permissão concedida.
+  function openCarMode(fromGesture){
     const el = document.getElementById("car-mode");
     if(!el || carModeOpen) return;
     carModeOpen = true;
@@ -2917,7 +2946,8 @@
     carTimer = setInterval(renderCarMode, 1000);
     if(routeConfigured()) ensureRoute(false).then(renderCarMode).catch(function(){});
     if(googleConnected()) fetchGoogleBriefing().then(renderCarMode).catch(function(){});
-    enableLiveListen(true); // gesto/comando dele: escuta em destaque
+    if(fromGesture === false) ensureListening(); // respeita configuração/permissão
+    else enableLiveListen(true); // gesto/comando dele: escuta em destaque
     try{
       const root = document.documentElement;
       if(root.requestFullscreen) root.requestFullscreen().catch(function(){});
@@ -2941,7 +2971,7 @@
     if(/^(?:jarvis[, ]+)?(?:abre|abrir|ativa|ativar|entra|entrar|liga|ligar)?\s*(?:o\s+)?modo carro$/.test(norm)
       || norm === "modo carro"){
       document.getElementById("said-line").textContent = '"' + text + '"';
-      openCarMode();
+      openCarMode(true);
       setBusy(true); setState("speaking");
       speak("Modo carro ativado, " + CONFIG.address + ". Estou ouvindo; é só falar.");
       return true;
@@ -3335,6 +3365,27 @@
       const stop = document.getElementById("stop-btn");
       if(stop) stop.click();
     });
+    // v3.3: copiar o link do Modo Carro (automação CarPlay no Atalhos).
+    const carplayCopyBtn = document.getElementById("carplay-copy-btn");
+    if(carplayCopyBtn) carplayCopyBtn.addEventListener("click", function(){
+      const input = document.getElementById("carplay-link-input");
+      const status = document.getElementById("carplay-copy-status");
+      const link = input ? input.value : "";
+      const done = function(ok){
+        if(status) status.textContent = ok ? "Link copiado." : "Toque no link, segure e copie.";
+      };
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(link).then(function(){ done(true); }).catch(function(){
+          if(input){ input.focus(); input.select(); }
+          done(false);
+        });
+      } else if(input){
+        input.focus(); input.select();
+        let ok = false;
+        try{ ok = document.execCommand("copy"); }catch(e){}
+        done(ok);
+      }
+    });
     const historyToggle = document.getElementById("history-toggle");
     if(historyToggle){
       historyToggle.addEventListener("click", function(){
@@ -3393,6 +3444,7 @@
     appInitialized = true;
     initApp();
     getAudioContext(); // libera o áudio do navegador já no toque de ativação
+    maybeEnterCarModeFromUrl(); // link do CarPlay: entra no Modo Carro já ativado
     speakOnOpen(); // ela no comando desde a abertura: cumprimenta e resume sozinha
   });
 
@@ -4829,6 +4881,7 @@
         initApp();
         getAudioContext(); // toque/código libera o áudio; pelo rosto, pode seguir bloqueado
       }
+      maybeEnterCarModeFromUrl(); // link do CarPlay: Modo Carro logo após desbloquear
       speakOnOpen(); // sem apertar nada: saudação + resumo (completo 1x/dia, curto depois)
     }, 900);
   }

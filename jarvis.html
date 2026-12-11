@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.2 · REBUILD</div>
+    <div class="boot-version">v3.3 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -534,6 +534,22 @@
       <input id="home-address-input" type="text" maxlength="140" placeholder="Endereço de casa" autocomplete="off">
       <input id="work-address-input" type="text" maxlength="140" placeholder="Endereço do trabalho" autocomplete="off" style="margin-top:8px">
       <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com os dois endereços, o cartão de Trânsito do briefing mostra o tempo estimado do trajeto (estimativa de fluxo livre, sem trânsito ao vivo — o mapa do Waze mostra a condição real). Os endereços sincronizam com a sua nuvem, como as outras configurações. Sua localização em tempo real nunca é salva nem sincronizada: ela só centra o mapa neste aparelho.</div>
+      <label>Modo Carro no CarPlay (iPhone)</label>
+      <div style="font-size:.72rem;color:var(--dim);line-height:1.55">
+        Site não aparece na tela do CarPlay: o uso é o iPhone no suporte, com o Modo Carro aberto e o som saindo pelo carro. Para ela abrir sozinha quando o CarPlay conectar, crie uma automação no app Atalhos do iPhone:
+        <ol style="margin:6px 0 6px 18px;padding:0">
+          <li>Abra o app <b>Atalhos</b> e toque em <b>Automação</b>, depois em <b>+</b>.</li>
+          <li>Escolha <b>CarPlay</b> e a opção de quando ele <b>conectar</b> ("Conecta"/"For Conectado").</li>
+          <li>Escolha <b>Executar Imediatamente</b> (sem perguntar antes).</li>
+          <li>Adicione a ação <b>Abrir URL</b> e cole o link abaixo.</li>
+          <li>Salve. Ao conectar o CarPlay, a Jarvis abre já no Modo Carro — depois do desbloqueio normal pelo rosto.</li>
+        </ol>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="carplay-link-input" type="text" readonly value="https://wesleybarross.github.io/Jarvis/?modo=carro" style="flex:1;min-width:220px">
+        <button id="carplay-copy-btn" class="btn" type="button">Copiar link</button>
+        <span id="carplay-copy-status" style="font-size:.72rem;color:var(--dim)"></span>
+      </div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -561,6 +577,6 @@
     </div>
   </div>
 
-<script src="app.js?v=3.2"></script>
+<script src="app.js?v=3.3"></script>
 </body>
 </html>
