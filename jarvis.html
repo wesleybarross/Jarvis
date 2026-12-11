@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.6 · REBUILD</div>
+    <div class="boot-version">v1.7 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -116,7 +116,7 @@
 
 
     <!-- ===== AGENTES ===== -->
-    <div class="brain-panel agents-panel">
+    <div class="brain-panel agents-panel" id="agents-panel">
       <div class="brain-top">
         <div>
           <div class="brain-title">🛰️ AGENTES</div>
@@ -133,6 +133,14 @@
         <button id="agent-task-add-btn">Adicionar</button>
       </div>
       <div id="agents-board" class="agents-board"></div>
+      <div class="thoughts-head">
+        <div>
+          <div class="brain-title">🧠 PENSAMENTOS</div>
+          <div class="brain-sub">ela revisa o seu momento sozinha e decide o que fazer — pergunte "o que você está pensando"</div>
+        </div>
+        <span id="brain-status" class="brain-count"></span>
+      </div>
+      <div id="brain-thoughts" class="thoughts-list"></div>
     </div>
 
     <!-- ===== TRÂNSITO ===== -->
@@ -344,6 +352,21 @@
         </label>
       </div>
       <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada: briefing da manhã automático no horário escolhido (uma vez por dia), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias.</div>
+      <label>Cérebro ativo — ela pensando sozinha</label>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="brain-enabled-input" type="checkbox" style="width:auto"> Cérebro ativo
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          Pensar a cada
+          <select id="brain-interval-select" style="width:auto">
+            <option value="15">15 minutos</option>
+            <option value="30">30 minutos</option>
+            <option value="60">60 minutos</option>
+          </select>
+        </label>
+      </div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada, ela revisa sozinha tarefas, e-mails, agenda, notícias e o Second Brain, decide o que importa e age: avisar falando, mandar um agente executar uma tarefa da fila, criar uma tarefa de preparação ou aprender uma nota nova. Cada pensamento fica registrado na área Pensamentos, abaixo dos agentes — pergunte "o que você está pensando". Ela nunca envia e-mail ou mensagem, nunca paga, apaga ou altera sua agenda. Precisa da chave do Gemini neste aparelho; se nada mudou desde o último ciclo, ela não gasta chamada. Desligar "Agir sozinha" pausa o cérebro ativo junto.</div>
       <label>Trânsito — trajeto casa → trabalho (opcional)</label>
       <input id="home-address-input" type="text" maxlength="140" placeholder="Endereço de casa" autocomplete="off">
       <input id="work-address-input" type="text" maxlength="140" placeholder="Endereço do trabalho" autocomplete="off" style="margin-top:8px">
@@ -375,6 +398,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.6"></script>
+<script src="app.js?v=1.7"></script>
 </body>
 </html>

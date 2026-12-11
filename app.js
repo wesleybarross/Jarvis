@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.6"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.7"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -79,6 +79,7 @@
 
   const SETTINGS_DOC_ID = "settings";
   const AGENTS_DOC_ID = "agents_tasks"; // tarefas dos agentes, mesmo esquema do doc de settings
+  const BRAIN_DOC_ID = "brain_thoughts"; // pensamentos do cérebro ativo, mesmo esquema
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
@@ -148,7 +149,7 @@
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
-        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
+        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID || doc.id === BRAIN_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
     }catch(e){ setCloudStatus("off"); }
   }
@@ -586,6 +587,7 @@
       if(!document.hidden) autonomyTick(); // voltou para a aba: retoma a vigia
     });
     setTimeout(autonomyTick, 12000); // primeira vigia pouco depois de abrir
+    if(!brainDueAt) brainDueAt = Date.now() + BRAIN_FIRST_DELAY_MS; // primeiro pensamento ~3 min após abrir
     if(autoTimer) clearInterval(autoTimer);
     autoTimer = setInterval(autonomyTick, 30000);
   }
@@ -598,8 +600,9 @@
     // contexto do Gemini e briefing.
     if(Date.now() - lastNewsCheck >= NEWS_REFRESH_MS) refreshNews(false);
     else if(newsItems.length && Math.floor(Date.now() / 60000) !== lastNewsRenderMin) renderNews(); // mantém os "há X min" frescos
-    if(!getAutoEnabled()) return;
+    if(!getAutoEnabled()){ renderBrainStatus(); return; }
     checkAutoBriefing();
+    checkBrainCycle(); // cérebro ativo: pensa sozinha de tempos em tempos
     const now = Date.now();
     if(googleConnected() && getAutoMeeting() && now - lastMeetingCheck >= 120000){
       lastMeetingCheck = now;
@@ -848,6 +851,425 @@
       renderAgents();
       announce(capAddress() + ", o agente " + agentLabel(task.agent) + " não conseguiu concluir a tarefa " + task.title + ": " + reason + ". Ela voltou para a fila.");
     });
+  }
+
+
+  /* ===================== CÉREBRO ATIVO (pensando sozinha com IA) =====================
+     De tempos em tempos, com ela aberta e desbloqueada, a Jarvis faz UM
+     ciclo de reflexão com o Gemini: revisa tarefas, e-mails/agenda (se o
+     Google estiver conectado), manchetes, clima, trajeto e Second Brain,
+     decide UMA ação no máximo — nada, avisar falando, executar uma tarefa
+     da fila, criar uma tarefa ou aprender uma nota — e registra o
+     pensamento na área Pensamentos (abaixo do quadro de agentes), mesmo
+     quando não fala nada. Limites duros: nunca envia e-mail/mensagem,
+     nunca paga, nunca apaga nada, nunca altera agenda, nunca se
+     candidata a nada. Criar/executar tarefa e guardar nota são o teto.
+     Economia de cota: sem chave do Gemini não roda; se nada mudou desde
+     o último ciclo (mesmas tarefas/e-mails/agenda/manchetes/notas), pula
+     a chamada; falha não tem retry — só no próximo ciclo.
+     Interruptores: "Cérebro ativo" é o dela; "Agir sozinha" desligado
+     pausa o cérebro junto (ela não age nem fala sozinha). Os pensamentos
+     ficam no aparelho e sincronizam num documento reservado
+     ("brain_thoughts") da coleção jarvis_notes, últimos 20. */
+  const BRAIN_ENABLED_KEY = "jarvis_brain_enabled";
+  const BRAIN_INTERVAL_KEY = "jarvis_brain_interval";
+  const BRAIN_STATE_KEY = "jarvis_brain_state";
+  const BRAIN_FIRST_DELAY_MS = 3 * 60000; // primeiro pensamento ~3 min após abrir
+  let brainState = loadBrainState();
+  let brainRunning = false;
+  let brainDueAt = 0; // quando o próximo ciclo vence (0 = ainda não agendado)
+  let brainSaveTimer = null;
+
+  function getBrainEnabled(){ try{ return localStorage.getItem(BRAIN_ENABLED_KEY) !== "0"; }catch(e){ return true; } }
+  function getBrainIntervalMin(){
+    try{
+      const v = parseInt(localStorage.getItem(BRAIN_INTERVAL_KEY), 10);
+      if(v === 15 || v === 30 || v === 60) return v;
+    }catch(e){}
+    return 30;
+  }
+  function loadBrainState(){
+    try{
+      const p = JSON.parse(localStorage.getItem(BRAIN_STATE_KEY) || "null");
+      if(p && Array.isArray(p.thoughts)){
+        return {
+          thoughts: p.thoughts.slice(0, 20),
+          dedup: (p.dedup && typeof p.dedup === "object") ? p.dedup : {},
+          lastCycleAt: Number(p.lastCycleAt) || 0,
+          lastFingerprint: String(p.lastFingerprint || "")
+        };
+      }
+    }catch(e){}
+    return { thoughts: [], dedup: {}, lastCycleAt: 0, lastFingerprint: "" };
+  }
+  function persistBrain(){
+    // Dedup enxuto: mantém só os 300 registros mais recentes.
+    const keys = Object.keys(brainState.dedup).sort(function(a, b){
+      return (brainState.dedup[b] || 0) - (brainState.dedup[a] || 0);
+    }).slice(0, 300);
+    const dedup = {};
+    keys.forEach(function(k){ dedup[k] = brainState.dedup[k]; });
+    brainState.dedup = dedup;
+    brainState.thoughts = brainState.thoughts.slice(0, 20);
+    try{ localStorage.setItem(BRAIN_STATE_KEY, JSON.stringify(brainState)); }catch(e){}
+    cloudSaveBrain();
+  }
+  function cloudSaveBrain(){
+    if(!db) return;
+    if(brainSaveTimer) clearTimeout(brainSaveTimer);
+    brainSaveTimer = setTimeout(function(){
+      try{
+        db.collection("jarvis_notes").doc(BRAIN_DOC_ID).set({
+          thoughts: brainState.thoughts,
+          dedup: brainState.dedup,
+          lastCycleAt: brainState.lastCycleAt,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true }).catch(function(){});
+      }catch(e){}
+    }, 500);
+  }
+  // Mescla nuvem + local: pensamentos unidos por id (mais recentes primeiro,
+  // últimos 20), dedup com o registro mais novo de cada chave.
+  function cloudLoadBrain(){
+    if(!db) return;
+    db.collection("jarvis_notes").doc(BRAIN_DOC_ID).get().then(function(doc){
+      if(doc.exists){
+        const d = doc.data() || {};
+        const byId = {};
+        (Array.isArray(d.thoughts) ? d.thoughts : []).concat(brainState.thoughts).forEach(function(t){
+          if(t && t.id && t.at) byId[t.id] = t;
+        });
+        brainState.thoughts = Object.keys(byId).map(function(id){ return byId[id]; })
+          .sort(function(a, b){ return (b.at || 0) - (a.at || 0); }).slice(0, 20);
+        const cloudDedup = (d.dedup && typeof d.dedup === "object") ? d.dedup : {};
+        Object.keys(cloudDedup).forEach(function(k){
+          if(!brainState.dedup[k] || cloudDedup[k] > brainState.dedup[k]) brainState.dedup[k] = cloudDedup[k];
+        });
+        if(Number(d.lastCycleAt) > brainState.lastCycleAt) brainState.lastCycleAt = Number(d.lastCycleAt);
+      }
+      persistBrain(); // sobe o estado mesclado
+      renderThoughts();
+    }).catch(function(){});
+  }
+  function brainTime(at){
+    const d = new Date(at);
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+  function brainStatusText(){
+    if(!getBrainEnabled()) return "cérebro ativo desligado nas configurações";
+    if(!getAutoEnabled()) return "pausado — ligue \"Agir sozinha\" para ela pensar sozinha";
+    let hasKey = false;
+    try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
+    if(!hasKey) return "aguardando a chave do Gemini neste aparelho";
+    if(brainRunning) return "pensando agora…";
+    const parts = [];
+    if(brainState.lastCycleAt) parts.push("última revisão às " + brainTime(brainState.lastCycleAt));
+    if(brainDueAt){
+      const mins = Math.max(0, Math.round((brainDueAt - Date.now()) / 60000));
+      parts.push(brainState.lastCycleAt
+        ? "próxima às " + brainTime(brainDueAt)
+        : "primeiro pensamento em ~" + Math.max(1, mins) + " min");
+    }
+    parts.push("a cada " + getBrainIntervalMin() + " min");
+    return parts.join(" · ");
+  }
+  function renderBrainStatus(){
+    const el = document.getElementById("brain-status");
+    if(el) el.textContent = brainStatusText();
+  }
+  function renderThoughts(){
+    renderBrainStatus();
+    const list = document.getElementById("brain-thoughts");
+    if(!list) return;
+    if(!brainState.thoughts.length){
+      list.innerHTML = '<div class="thought-empty">Ela ainda não completou o primeiro ciclo de pensamento. Deixe-a aberta e desbloqueada — ou pergunte "o que você está pensando".</div>';
+      return;
+    }
+    list.innerHTML = brainState.thoughts.map(function(t){
+      const when = new Date(t.at).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })
+        + " · " + brainTime(t.at);
+      return '<div class="thought"><div class="thought-head"><span class="thought-time">' + esc(when) + '</span>'
+        + '<span class="thought-action' + (t.action === "falha" ? " bad" : "") + '">' + esc(t.actionLabel || "Nada a fazer") + '</span></div>'
+        + '<div class="thought-summary">' + esc(t.summary || "") + '</div></div>';
+    }).join("");
+  }
+  function recordThought(summary, action, actionLabel){
+    const thought = {
+      id: "p" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
+      at: Date.now(),
+      summary: String(summary || "").slice(0, 300),
+      action: action || "nada",
+      actionLabel: String(actionLabel || "Nada a fazer agora").slice(0, 140)
+    };
+    // Ciclos seguidos sem mudança não enchem a lista: atualiza o registro.
+    if(action === "sem-mudanca" && brainState.thoughts.length
+      && brainState.thoughts[0].action === "sem-mudanca"){
+      brainState.thoughts[0].at = thought.at;
+      brainState.thoughts[0].summary = thought.summary;
+    } else {
+      brainState.thoughts.unshift(thought);
+    }
+    brainState.thoughts = brainState.thoughts.slice(0, 20);
+    brainState.lastCycleAt = thought.at;
+    persistBrain();
+    renderThoughts();
+    return thought;
+  }
+  function brainHash(s){
+    let h = 5381;
+    for(let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return String(h);
+  }
+  // Fotografia do momento, só com dados reais já disponíveis. O núcleo da
+  // impressão digital (tarefas/e-mails/agenda/manchetes/notas) decide se
+  // vale gastar uma chamada ao Gemini; relógio e clima ficam fora dela.
+  function brainSnapshot(){
+    const fila = tasksByStatus("fila");
+    const exec = tasksByStatus("executando");
+    const res = tasksByStatus("resolvido").slice(-5);
+    const now = new Date();
+    const lines = [];
+    lines.push("AGORA: " + now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })
+      + ", " + brainTime(now.getTime()) + ".");
+    if(liveWeather) lines.push(liveWeather);
+    const route = liveRouteText();
+    if(route) lines.push(route);
+    lines.push("TAREFAS NA FILA (id entre colchetes): " + (fila.length
+      ? fila.map(function(t){ return "[" + t.id + "] " + t.title + " (agente " + agentLabel(t.agent) + ")"; }).join("; ")
+      : "nenhuma") + ".");
+    lines.push("TAREFAS EXECUTANDO: " + (exec.length
+      ? exec.map(function(t){ return t.title + " (agente " + agentLabel(t.agent) + ")"; }).join("; ")
+      : "nenhuma") + ".");
+    lines.push("TAREFAS RESOLVIDAS RECENTES: " + (res.length
+      ? res.map(function(t){ return t.title; }).join("; ") : "nenhuma") + ".");
+    lines.push(googleConnected() && liveGoogle
+      ? liveGoogle
+      : "GOOGLE: não conectado nesta sessão — sem dados de e-mail e agenda neste ciclo. Não invente compromissos nem e-mails.");
+    if(newsItems.length){
+      lines.push("MANCHETES ATUAIS: " + newsItems.slice(0, 6).map(function(n){
+        return n.title + (n.source ? " (" + n.source + ")" : "");
+      }).join(" | ") + ".");
+    }
+    lines.push("SECOND BRAIN (notas que ela já sabe): " + (notesState.length
+      ? notesState.map(function(n){ return n.title + ": " + n.body; }).join(" | ")
+      : "nenhuma nota") + ".");
+    if(brainState.thoughts.length){
+      lines.push("PENSAMENTOS RECENTES DELA (não repita a mesma ação): " + brainState.thoughts.slice(0, 5)
+        .map(function(t){ return brainTime(t.at) + " " + t.summary + " [" + t.actionLabel + "]"; }).join(" | ") + ".");
+    }
+    const core = agentsState.tasks.map(function(t){
+        return t.id + ":" + t.status + ":" + (t.updatedAt || 0);
+      }).join(",")
+      + "|" + (googleConnected() ? liveGoogle : "sem-google")
+      + "|" + newsItems.slice(0, 6).map(function(n){ return n.title; }).join("|")
+      + "|" + notesState.map(function(n){ return n.id + ":" + n.title + ":" + n.body; }).join("|");
+    return { text: lines.join("\n"), fingerprint: brainHash(core) };
+  }
+  function brainDedupSeen(key, withinMs){
+    const at = brainState.dedup[key];
+    if(!at) return false;
+    return withinMs ? (Date.now() - at < withinMs) : true;
+  }
+  function brainDedupMark(key){ brainState.dedup[key] = Date.now(); }
+  // Executa a decisão já validada. Qualquer coisa fora das regras vira
+  // "nada" registrado — ela nunca age fora da lista permitida.
+  function applyBrainDecision(decision, summary){
+    const action = decision && decision.acao;
+    if(action === "avisar"){
+      const text = String(decision.texto || "").trim().slice(0, 300);
+      const key = "alert:" + normalize(text).slice(0, 120);
+      if(!text || brainDedupSeen(key)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark(key);
+      recordThought(summary, "avisar", "Avisou falando");
+      announce(text, "brain-" + key);
+      return;
+    }
+    if(action === "executar"){
+      const task = agentsState.tasks.find(function(t){ return t.id === decision.tarefa_id; });
+      if(!task || task.status !== "fila" || brainDedupSeen("exec:" + task.id, 6 * 3600000)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark("exec:" + task.id);
+      recordThought(summary, "executar", "Mandou o " + agentLabel(task.agent) + " executar: " + task.title);
+      moveAgentTask(task.id, "executando"); // mecanismo existente, máx. 2 simultâneos
+      return;
+    }
+    if(action === "criar_tarefa"){
+      const title = String(decision.titulo || "").trim().slice(0, 120);
+      const agent = AGENTS.some(function(a){ return a.id === decision.agente; }) ? decision.agente : "construtor";
+      const key = "task:" + normalize(title);
+      const exists = agentsState.tasks.some(function(t){
+        return t.status !== "resolvido" && normalize(t.title) === normalize(title);
+      });
+      if(title.length < 3 || exists || brainDedupSeen(key)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark(key);
+      addAgentTask(title, agent);
+      recordThought(summary, "criar_tarefa", "Criou tarefa para o " + agentLabel(agent) + ": " + title);
+      return;
+    }
+    if(action === "aprender"){
+      const area = AREA[decision.area] ? decision.area : "meta";
+      const title = String(decision.nota_titulo || "").trim().slice(0, 40);
+      const body = String(decision.nota_texto || "").trim().slice(0, 400);
+      const key = "note:" + normalize(title);
+      const exists = notesState.some(function(n){ return normalize(n.title) === normalize(title); });
+      // Nota com título já existente não é sobrescrita sozinha: o que ele
+      // já guardou vale mais do que uma inferência dela.
+      if(title.length < 2 || body.length < 10 || exists || brainDedupSeen(key)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark(key);
+      saveOrUpdateNote(area, title, body);
+      recordThought(summary, "aprender", "Aprendeu e guardou no Second Brain: " + title);
+      return;
+    }
+    recordThought(summary, "nada", "Nada a fazer agora");
+  }
+  function runBrainCycle(){
+    let key = "";
+    try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
+    if(!key || brainRunning) return;
+    brainRunning = true;
+    renderBrainStatus();
+    const jobs = [];
+    if(googleConnected()) jobs.push(fetchGoogleBriefing().catch(function(){}));
+    jobs.push(refreshNews(false).catch(function(){}));
+    if(routeConfigured()) jobs.push(ensureRoute(false).catch(function(){}));
+    Promise.all(jobs).then(function(){
+      const snap = brainSnapshot();
+      if(snap.fingerprint === brainState.lastFingerprint){
+        // Nada mudou: não gasta cota, só registra a revisão.
+        brainRunning = false;
+        brainDueAt = Date.now() + getBrainIntervalMin() * 60000;
+        recordThought("Revisei tarefas, e-mails, agenda, manchetes e notas: nada mudou desde o último ciclo, então não gastei uma chamada de IA.",
+          "sem-mudanca", "Revisou, sem novidades");
+        return;
+      }
+      const systemPrompt = "Você é o cérebro ativo de " + CONFIG.name + ", assistente pessoal do usuário, a quem você trata como \"" + CONFIG.address + "\". "
+        + "De tempos em tempos você revisa o momento dele sozinha e decide se vale agir. Responda SOMENTE com um objeto JSON válido, sem markdown e sem texto fora dele, neste formato: "
+        + "{\"resumo\":\"o que você observou e decidiu, em 1 ou 2 frases curtas em português do Brasil\",\"acao\":\"nada|avisar|executar|criar_tarefa|aprender\",\"texto\":\"aviso falado, só se acao=avisar\",\"tarefa_id\":\"id da tarefa da fila, só se acao=executar\",\"titulo\":\"título da tarefa nova, só se acao=criar_tarefa\",\"agente\":\"construtor|jarvis|designer|carreira|pesquisador|agenda, só se acao=criar_tarefa\",\"area\":\"metas|trabalho|projetos|financas|aprendizado|saude|relacoes|meta, só se acao=aprender\",\"nota_titulo\":\"título curto da nota, só se acao=aprender\",\"nota_texto\":\"fato aprendido, só se acao=aprender\"}. "
+        + "Regras duras: no máximo UMA ação por ciclo; \"nada\" é uma resposta válida e comum — só aja se houver ganho claro. Use apenas os dados fornecidos, nunca invente compromisso, e-mail, conta, valor, data ou fato sobre ele. "
+        + "\"avisar\" só para algo importante e novo que ele precise saber agora (conta vencendo, compromisso próximo, e-mail que pede ação); o texto deve ser curto, falado, começando com \"" + capAddress() + ",\". "
+        + "\"executar\" só para tarefa que já está na fila, usando o id exato entre colchetes, quando fizer sentido adiantá-la agora. "
+        + "\"criar_tarefa\" só para preparação útil e concreta (ex.: preparar algo para um compromisso próximo), com o agente mais adequado; não duplique tarefa existente. "
+        + "\"aprender\" só para fato útil e duradouro que esteja explícito nos dados (nunca inferência frágil nem repetição do Second Brain). "
+        + "Você nunca envia e-mail ou mensagem, nunca paga nada, nunca apaga nada, nunca altera a agenda e nunca se candidata a vaga — essas ações não existem para você. "
+        + "Não repita ação dos seus pensamentos recentes.";
+      const controller = new AbortController();
+      const timeoutId = setTimeout(function(){ controller.abort(); }, 45000);
+      return fetch("https://generativelanguage.googleapis.com/v1beta/models/" + CONFIG.model + ":generateContent?key=" + encodeURIComponent(key), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: "Momento atual dele:\n" + snap.text + "\n\nDecida o próximo passo e responda só o JSON." }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 500, responseMimeType: "application/json" }
+        }),
+        signal: controller.signal
+      }).then(function(r){
+        clearTimeout(timeoutId);
+        if(!r.ok){
+          const err = new Error("http_error");
+          err.status = r.status;
+          throw err;
+        }
+        return r.json();
+      }).then(function(data){
+        let text = "";
+        if(data && Array.isArray(data.candidates) && data.candidates.length){
+          const parts = data.candidates[0].content && data.candidates[0].content.parts;
+          if(Array.isArray(parts)){
+            text = parts.filter(function(x){ return x && x.text; }).map(function(x){ return x.text; }).join("\n").trim();
+          }
+        }
+        let decision = null;
+        try{ decision = JSON.parse(text); }catch(e){
+          const m = text.match(/\{[\s\S]*\}/);
+          if(m){ try{ decision = JSON.parse(m[0]); }catch(e2){ decision = null; } }
+        }
+        brainRunning = false;
+        brainDueAt = Date.now() + getBrainIntervalMin() * 60000;
+        brainState.lastFingerprint = snap.fingerprint;
+        if(!decision || typeof decision !== "object"){
+          recordThought("Pensei sobre o momento, mas a resposta da IA veio em formato inválido; por segurança, não fiz nada.",
+            "nada", "Nada a fazer agora");
+          return;
+        }
+        const summary = String(decision.resumo || "").trim().slice(0, 300)
+          || "Revisei tarefas, e-mails, agenda, manchetes e notas.";
+        applyBrainDecision(decision, summary);
+      }).catch(function(err){
+        clearTimeout(timeoutId);
+        brainRunning = false;
+        brainDueAt = Date.now() + getBrainIntervalMin() * 60000;
+        // Falha registrada, sem falar nada e sem retry: tenta no próximo
+        // ciclo. A impressão digital não é marcada, para a revisão valer.
+        let reason = "houve uma falha de conexão";
+        if(err && err.name === "AbortError") reason = "a resposta demorou demais";
+        else if(err && err.status === 429) reason = "atingimos o limite da API do Gemini agora";
+        else if(err && (err.status === 400 || err.status === 403)) reason = "a chave do Gemini foi recusada";
+        else if(err && err.status) reason = "a API do Gemini respondeu com erro " + err.status;
+        recordThought("Tentei pensar sobre o momento, mas " + reason + ". Tento de novo no próximo ciclo.",
+          "falha", "Não conseguiu pensar");
+      });
+    }).catch(function(){
+      brainRunning = false;
+      brainDueAt = Date.now() + getBrainIntervalMin() * 60000;
+      renderBrainStatus();
+    });
+  }
+  // Chamado pela vigia da autonomia (a cada 30s, app aberto/desbloqueado/
+  // aba visível). "Agir sozinha" desligado já barra antes de chegar aqui.
+  function checkBrainCycle(){
+    renderBrainStatus();
+    if(!getBrainEnabled() || brainRunning) return;
+    if(!brainDueAt) brainDueAt = Date.now() + BRAIN_FIRST_DELAY_MS;
+    if(Date.now() < brainDueAt) return;
+    let hasKey = false;
+    try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
+    if(!hasKey) return; // sem chave não roda e não fica avisando
+    if(busy){ brainDueAt = Date.now() + 60000; return; } // não compete com conversa/briefing
+    runBrainCycle();
+  }
+  // "O que você está pensando": resposta local, sem chamar o Gemini.
+  function handleBrainCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    const asks = /(o que voce esta pensando|em que voce esta pensando|seus pensamentos|o que voce pensou|seu ultimo pensamento|esta pensando em que)/.test(norm);
+    if(!asks) return false;
+    scrollToPanel("agents-panel");
+    setBusy(true);
+    setState("thinking");
+    let msg;
+    if(brainState.thoughts.length){
+      const t = brainState.thoughts[0];
+      msg = capAddress() + ", meu último pensamento foi às " + brainTime(t.at) + ": " + t.summary
+        + " " + t.actionLabel + ". Os anteriores estão registrados na área Pensamentos, abaixo dos agentes.";
+    } else if(!getBrainEnabled()){
+      msg = capAddress() + ", meu cérebro ativo está desligado nas configurações, então ainda não tenho pensamentos registrados.";
+    } else if(!getAutoEnabled()){
+      msg = capAddress() + ", estou pausada porque o \"Agir sozinha\" está desligado; por isso ainda não registrei pensamentos.";
+    } else {
+      let hasKey = false;
+      try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
+      if(!hasKey){
+        msg = capAddress() + ", ainda não consigo pensar sozinha neste aparelho porque falta a chave do Gemini.";
+      } else {
+        const mins = brainDueAt ? Math.max(1, Math.round((brainDueAt - Date.now()) / 60000)) : Math.round(BRAIN_FIRST_DELAY_MS / 60000);
+        msg = capAddress() + ", ainda não completei meu primeiro ciclo de pensamento. Deixe-me aberta e desbloqueada: penso pela primeira vez em cerca de " + mins + (mins === 1 ? " minuto" : " minutos") + " e depois a cada " + getBrainIntervalMin() + " minutos.";
+      }
+    }
+    sessionMessages.push({ role: "user", content: text });
+    sessionMessages.push({ role: "assistant", content: msg });
+    speak(msg);
+    return true;
   }
 
 
@@ -1326,6 +1748,7 @@
     list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
     list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
     list.push({ label: "Minhas tarefas", cmd: "Minhas tarefas" });
+    list.push({ label: "O que você está pensando", cmd: "O que você está pensando" });
     list.push({ label: "Adiciona tarefa: …", fill: "Adiciona tarefa: " });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
@@ -1683,6 +2106,21 @@
       try{ localStorage.setItem(AUTO_NEWS_KEY, this.checked ? "1" : "0"); }catch(e){}
       cloudSaveSettings();
     });
+    // Cérebro ativo: ligado/desligado e intervalo sincronizam como as
+    // outras configurações. Ligar na mão antecipa o próximo pensamento.
+    document.getElementById("brain-enabled-input").addEventListener("change", function(){
+      try{ localStorage.setItem(BRAIN_ENABLED_KEY, this.checked ? "1" : "0"); }catch(e){}
+      if(this.checked) brainDueAt = Date.now() + 60000;
+      cloudSaveSettings();
+      renderBrainStatus();
+    });
+    document.getElementById("brain-interval-select").addEventListener("change", function(){
+      const v = parseInt(this.value, 10);
+      if(v !== 15 && v !== 30 && v !== 60) return;
+      try{ localStorage.setItem(BRAIN_INTERVAL_KEY, String(v)); }catch(e){}
+      cloudSaveSettings();
+      renderBrainStatus();
+    });
     // Trânsito: endereços de casa/trabalho sincronizam como as outras
     // configurações; ao mudar, o trajeto é recalculado.
     ["home-address-input", "work-address-input"].forEach(function(id){
@@ -1709,6 +2147,8 @@
     startRecognition();
     renderGraph();
     initAgentsUI();
+    renderThoughts();
+    cloudLoadBrain();
     initTrafficUI();
     initNewsUI();
     cloudLoadNotes();
@@ -2590,6 +3030,7 @@
       lockEnabled: getLockEnabled(), lockStyle: getLockStyle(),
       autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
       autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
+      brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(),
       homeAddress: getHomeAddress(), workAddress: getWorkAddress()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
       // nuvem (ficam só no celular)
@@ -2654,6 +3095,13 @@
     if(typeof s.autoNews === "boolean"){
       try{ localStorage.setItem(AUTO_NEWS_KEY, s.autoNews ? "1" : "0"); }catch(e){}
     }
+    if(typeof s.brainEnabled === "boolean"){
+      try{ localStorage.setItem(BRAIN_ENABLED_KEY, s.brainEnabled ? "1" : "0"); }catch(e){}
+    }
+    if(s.brainInterval === 15 || s.brainInterval === 30 || s.brainInterval === 60){
+      try{ localStorage.setItem(BRAIN_INTERVAL_KEY, String(s.brainInterval)); }catch(e){}
+    }
+    renderBrainStatus();
     if(typeof s.homeAddress === "string"){
       try{
         if(s.homeAddress.trim()) localStorage.setItem(HOME_ADDRESS_KEY, s.homeAddress.trim());
@@ -2771,6 +3219,10 @@
     if(autoMeetingI) autoMeetingI.checked = getAutoMeeting();
     const autoNewsI = document.getElementById("auto-news-input");
     if(autoNewsI) autoNewsI.checked = getAutoNews();
+    const brainEnabledI = document.getElementById("brain-enabled-input");
+    if(brainEnabledI) brainEnabledI.checked = getBrainEnabled();
+    const brainIntervalSel = document.getElementById("brain-interval-select");
+    if(brainIntervalSel) brainIntervalSel.value = String(getBrainIntervalMin());
     const homeAddrI = document.getElementById("home-address-input");
     if(homeAddrI) homeAddrI.value = getHomeAddress();
     const workAddrI = document.getElementById("work-address-input");
@@ -3354,6 +3806,9 @@
     if(briefingMode){
       try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
     }
+
+    // "O que você está pensando" é local (último pensamento registrado).
+    if(handleBrainCommand(text)){ briefingMode = false; triageMode = false; return; }
 
     // Comandos do quadro de agentes são resolvidos localmente,
     // mesmo sem chave do Gemini.

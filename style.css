@@ -579,3 +579,23 @@
   .news-meta .news-source{color:var(--accent);}
   .news-empty{color:var(--dim); font-size:.8rem; padding:10px 4px; line-height:1.5;}
   .news-warning{color:#ffb347; font-size:.72rem; margin-top:10px; line-height:1.5;}
+
+  /* ============ PENSAMENTOS (cérebro ativo) ============ */
+  .thoughts-head{
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid var(--panel-border);
+  }
+  .thoughts-list{margin-top:10px; display:flex; flex-direction:column; gap:8px;}
+  .thought{
+    background:rgba(8,16,28,.45); border:1px solid var(--panel-border);
+    border-left:3px solid var(--accent2); border-radius:8px; padding:9px 11px;
+  }
+  .thought-head{display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;}
+  .thought-time{font-family:var(--mono); font-size:.68rem; color:var(--dim); letter-spacing:.06em;}
+  .thought-action{
+    font-family:var(--mono); font-size:.66rem; letter-spacing:.08em; text-transform:uppercase;
+    color:var(--accent); border:1px solid var(--panel-border); border-radius:20px; padding:2px 9px;
+  }
+  .thought-action.bad{color:var(--bad); border-color:rgba(255,95,109,.35);}
+  .thought-summary{font-size:.84rem; line-height:1.5; margin-top:5px; color:var(--text);}
+  .thought-empty{color:var(--dim); font-size:.8rem; line-height:1.5; padding:6px 2px;}
