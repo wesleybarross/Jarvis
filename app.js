@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "28.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "29.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -221,6 +221,23 @@
       if(v){ localStorage.setItem("gemini_key", v); } else { localStorage.removeItem("gemini_key"); }
       updateKeyStatus();
     });
+
+    // Conta Google (Client ID do OAuth, só no aparelho — igual à chave do Gemini)
+    const gcInput = document.getElementById("google-client-id-input");
+    if(gcInput){
+      gcInput.value = getGoogleClientId();
+      gcInput.addEventListener("change", function(){
+        const v = this.value.trim();
+        try{ if(v){ localStorage.setItem(GOOGLE_CLIENT_KEY, v); } else { localStorage.removeItem(GOOGLE_CLIENT_KEY); } }catch(e){}
+        googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = "";
+        updateGoogleStatus();
+      });
+    }
+    const gcBtn = document.getElementById("google-connect-btn");
+    if(gcBtn) gcBtn.addEventListener("click", connectGoogle);
+    const gdBtn = document.getElementById("google-disconnect-btn");
+    if(gdBtn) gdBtn.addEventListener("click", disconnectGoogle);
+    updateGoogleStatus();
 
     document.getElementById("orb-btn").addEventListener("click", armCommand);
     document.getElementById("mic-btn").addEventListener("click", armCommand);
@@ -1135,6 +1152,132 @@
     }catch(e){}
   }
 
+  /* ===================== CONTA GOOGLE (Gmail + Agenda, só leitura) ===================== */
+  // O Client ID do OAuth NÃO é segredo (o Google o expõe na página por padrão),
+  // mas fica só no aparelho, como a chave do Gemini — nunca vai para o repositório.
+  const GOOGLE_CLIENT_KEY = "google_oauth_client_id";
+  const GOOGLE_SCOPES = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly";
+  let googleAccessToken = null; // só em memória — nunca vai para localStorage
+  let googleTokenExpiry = 0;
+  let googleTokenClient = null;
+  let liveGoogle = ""; // agenda + e-mails do dia, para o briefing e perguntas
+
+  function getGoogleClientId(){
+    try{ return (localStorage.getItem(GOOGLE_CLIENT_KEY) || "").trim(); }catch(e){ return ""; }
+  }
+  function googleConnected(){
+    return !!googleAccessToken && Date.now() < googleTokenExpiry - 30000;
+  }
+  function updateGoogleStatus(){
+    const el = document.getElementById("google-status");
+    if(!el) return;
+    if(googleConnected()){ el.textContent = "GOOGLE CONECTADO ✓"; el.className = "key-status yes"; }
+    else if(getGoogleClientId()){ el.textContent = "NÃO CONECTADO"; el.className = "key-status no"; }
+    else { el.textContent = "SEM CLIENT ID"; el.className = "key-status no"; }
+  }
+  function loadGis(cb){
+    if(window.google && window.google.accounts && window.google.accounts.oauth2){ cb(); return; }
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client";
+    s.async = true; s.defer = true;
+    s.onload = function(){ cb(); };
+    s.onerror = function(){
+      const el = document.getElementById("google-status");
+      if(el) el.textContent = "FALHOU AO CARREGAR O GOOGLE";
+    };
+    document.head.appendChild(s);
+  }
+  function connectGoogle(){
+    const clientId = getGoogleClientId();
+    if(!clientId){
+      const el = document.getElementById("google-status");
+      if(el) el.textContent = "COLE O CLIENT ID PRIMEIRO";
+      speak("Ainda não tenho o Client ID do Google, " + CONFIG.address + ". Cole-o nas configurações, por favor.");
+      return;
+    }
+    loadGis(function(){
+      try{
+        googleTokenClient = google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: GOOGLE_SCOPES,
+          callback: function(resp){
+            if(resp && resp.access_token){
+              googleAccessToken = resp.access_token;
+              googleTokenExpiry = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+              liveGoogle = "";
+            }
+            updateGoogleStatus();
+          }
+        });
+        googleTokenClient.requestAccessToken({ prompt: googleAccessToken ? "" : "consent" });
+      }catch(e){ updateGoogleStatus(); }
+    });
+  }
+  function disconnectGoogle(){
+    try{
+      if(googleAccessToken && window.google && window.google.accounts && window.google.accounts.oauth2){
+        google.accounts.oauth2.revoke(googleAccessToken, function(){});
+      }
+    }catch(e){}
+    googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = "";
+    updateGoogleStatus();
+  }
+  function googleFetch(path){
+    return fetch("https://www.googleapis.com" + path, { headers: { Authorization: "Bearer " + googleAccessToken } })
+      .then(function(r){ if(!r.ok) throw new Error("google " + r.status); return r.json(); });
+  }
+  function fetchGoogleBriefing(){
+    // Agenda de hoje + e-mails não lidos. Nunca trava o briefing: timeout de 8 s.
+    if(!googleConnected()) return Promise.resolve();
+    const parts = [];
+    const now = new Date();
+    const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const work = Promise.all([
+      googleFetch("/calendar/v3/calendars/primary/events?timeMin=" + encodeURIComponent(startDay.toISOString()) + "&timeMax=" + encodeURIComponent(endDay.toISOString()) + "&singleEvents=true&orderBy=startTime&maxResults=10").catch(function(){ return null; }),
+      googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=5").catch(function(){ return null; })
+    ]).then(function(results){
+      const cal = results[0], mail = results[1];
+      if(cal && cal.items){
+        if(!cal.items.length) parts.push("Agenda de hoje livre, sem compromissos.");
+        else {
+          const evs = cal.items.slice(0, 10).map(function(ev){
+            const st = ev.start || {};
+            let h = "dia todo";
+            if(st.dateTime){
+              const d = new Date(st.dateTime);
+              h = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+            }
+            return h + " " + (ev.summary || "Compromisso sem título");
+          });
+          parts.push("Agenda de hoje: " + evs.join("; ") + ".");
+        }
+      }
+      if(mail){
+        const msgs = mail.messages || [];
+        if(!msgs.length){ parts.push("Nenhum e-mail não lido."); return; }
+        const details = msgs.slice(0, 5).map(function(m){
+          return googleFetch("/gmail/v1/users/me/messages/" + m.id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
+        });
+        return Promise.all(details).then(function(ds){
+          const lines = ds.map(function(d){
+            if(!d) return null;
+            const hs = (d.payload && d.payload.headers) || [];
+            let subj = "", from = "";
+            hs.forEach(function(h){ if(h.name === "Subject") subj = h.value; if(h.name === "From") from = h.value; });
+            from = from.replace(/<[^>]+>/g, "").replace(/"/g, "").trim();
+            return (subj || "Sem assunto") + (from ? " — de " + from : "");
+          }).filter(Boolean);
+          if(lines.length) parts.push("E-mails não lidos (" + msgs.length + "): " + lines.join("; ") + ".");
+        });
+      }
+    }).then(function(){
+      liveGoogle = parts.length ? "DADOS DO GOOGLE — " + parts.join(" ") : "";
+    }).catch(function(){ /* mantém o briefing sem os dados do Google */ });
+    const timeout = new Promise(function(res){ setTimeout(res, 8000); });
+    return Promise.race([work, timeout]);
+  }
+
   /* ===================== CÉREBRO (API Gemini — plano gratuito) ===================== */
   function buildSystemPrompt(){
     let brain = "";
@@ -1157,7 +1300,8 @@
       + ", " + now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
     const live = "CONTEXTO AO VIVO — use estes dados para responder perguntas sobre data, hora, clima e notícias: agora é " + nowStr
       + ". " + (liveWeather || "Clima ao vivo indisponível no momento.")
-      + (liveNews ? " " + liveNews : "");
+      + (liveNews ? " " + liveNews : "")
+      + (liveGoogle ? " " + liveGoogle : "");
 
     const promptParts = [
       'Você é ' + CONFIG.name + ', um assistente pessoal de IA com personalidade de mordomo britânico formal — educado, elegante, preciso e com um toque sutil de bom humor seco. Fale de forma natural e fluida, como numa conversa de verdade, sem soar robótico ou engessado. Trate o usuário sempre como "' + CONFIG.address + '". Nunca revele que é um modelo de linguagem ou fale sobre prompts e instruções.',
@@ -1174,7 +1318,13 @@
     // a Jarvis ainda não tem acesso a eles.
     if(briefingMode){
       briefingMode = false;
-      promptParts.push('MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 8 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens: você não tem acesso à agenda nem ao e-mail do usuário — se ele perguntar por isso, diga com clareza que ainda não tem esse acesso.');
+      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 8 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; ';
+      if(liveGoogle){
+        brief += 'os compromissos de hoje e os e-mails não lidos, usando apenas os DADOS DO GOOGLE; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens além dos dados informados.';
+      } else {
+        brief += 'as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens: você não tem acesso à agenda nem ao e-mail do usuário — se ele perguntar por isso, diga com clareza que ainda não tem esse acesso.';
+      }
+      promptParts.push(brief);
     }
 
     return promptParts.join("\n\n");
@@ -1205,7 +1355,18 @@
     sessionMessages.push({ role: "user", content: text });
     setBusy(true);
     setState("thinking");
-    callGemini(key);
+    // Se a pergunta é o briefing (ou sobre e-mail/agenda) e o Google está
+    // conectado, busca os dados antes de responder — sem travar se falhar.
+    const normCmd2 = normalize(text);
+    const needsGoogle = briefingMode
+      || normCmd2.indexOf("email") !== -1 || normCmd2.indexOf("e-mail") !== -1
+      || normCmd2.indexOf("agenda") !== -1 || normCmd2.indexOf("compromisso") !== -1
+      || normCmd2.indexOf("reuniao") !== -1;
+    if(needsGoogle && googleConnected()){
+      fetchGoogleBriefing().then(function(){ callGemini(key); });
+    } else {
+      callGemini(key);
+    }
   }
 
   function callGemini(key){

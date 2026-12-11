@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v28.1 · REBUILD</div>
+    <div class="boot-version">v29.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -203,6 +203,14 @@
       </div>
       <label>Como o Jarvis te chama</label>
       <input id="settings-address-input" type="text" maxlength="20" placeholder="senhor">
+      <label>Conta Google — Gmail e Agenda (opcional)</label>
+      <input id="google-client-id-input" type="text" placeholder="Client ID do OAuth do Google" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+        <button id="google-connect-btn" class="btn">Conectar Google</button>
+        <button id="google-disconnect-btn" class="btn">Desconectar</button>
+        <span id="google-status" class="key-status no">NÃO CONECTADO</span>
+      </div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Lê só os e-mails não lidos e os compromissos de hoje, para o resumo "Bom dia". Acesso só de leitura; o token fica só na memória e pode ser revogado quando quiser.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -230,6 +238,6 @@
     </div>
   </div>
 
-<script src="app.js?v=28.1"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>
