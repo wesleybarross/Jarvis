@@ -943,3 +943,10 @@
   @media (prefers-reduced-motion: reduce){
     .car-actions button:active{transform:none;}
   }
+
+  /* v3.7: sem seleção de texto/callout nos controles e câmeras */
+  .cameras-panel,.worldcam-viewer,.globe-stage,.worldcam-list,.worldcam-switch{
+    -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+  }
+  .cameras-panel img{ -webkit-user-drag:none; }
+  .worldcam-list{justify-content:flex-start;}

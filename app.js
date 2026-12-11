@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.6"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.7"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -916,11 +916,12 @@
           thoughts: p.thoughts.slice(0, 20),
           dedup: (p.dedup && typeof p.dedup === "object") ? p.dedup : {},
           lastCycleAt: Number(p.lastCycleAt) || 0,
+          pendingSuggestion: (p.pendingSuggestion && p.pendingSuggestion.title) ? p.pendingSuggestion : null,
           lastFingerprint: String(p.lastFingerprint || "")
         };
       }
     }catch(e){}
-    return { thoughts: [], dedup: {}, lastCycleAt: 0, lastFingerprint: "" };
+    return { thoughts: [], dedup: {}, lastCycleAt: 0, lastFingerprint: "", pendingSuggestion: null };
   }
   function persistBrain(){
     // Dedup enxuto: mantém só os 300 registros mais recentes.
@@ -1151,6 +1152,33 @@
       recordThought(summary, "aprender", "Aprendeu e guardou no Second Brain: " + title);
       return;
     }
+    if(action === "plano_dia"){
+      const today = new Date().toDateString();
+      const plan = String(decision.texto || "").trim().slice(0, 400);
+      if(plan.length < 10 || brainDedupSeen("plan:" + today)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark("plan:" + today);
+      recordThought(summary + " Plano do dia: " + plan, "plano_dia", "Montou o plano do dia");
+      announce(capAddress() + ", montei seu plano do dia. " + plan, "brain-plan-" + today);
+      return;
+    }
+    if(action === "sugerir"){
+      const title = String(decision.titulo || "").trim().slice(0, 120);
+      const agent = AGENTS.some(function(x){ return x.id === decision.agente; }) ? decision.agente : "jarvis";
+      const key = "suggest:" + normalize(title);
+      if(title.length < 5 || brainState.pendingSuggestion || brainDedupSeen(key, 7 * 86400000)){
+        recordThought(summary, "nada", "Nada a fazer agora");
+        return;
+      }
+      brainDedupMark(key);
+      brainState.pendingSuggestion = { title: title, agent: agent, at: Date.now() };
+      recordThought(summary, "sugerir", "Sugeriu melhoria (aguardando aprovação): " + title);
+      announce(capAddress() + ", tive uma ideia para melhorar meu trabalho: " + title
+        + ". Se aprovar, diga aprova e eu coloco na fila dos agentes.", "brain-suggest-" + key);
+      return;
+    }
     recordThought(summary, "nada", "Nada a fazer agora");
   }
   function runBrainCycle(){
@@ -1175,13 +1203,17 @@
       }
       const systemPrompt = "Você é o cérebro ativo de " + CONFIG.name + ", assistente pessoal do usuário, a quem você trata como \"" + CONFIG.address + "\". "
         + "De tempos em tempos você revisa o momento dele sozinha e decide se vale agir. Responda SOMENTE com um objeto JSON válido, sem markdown e sem texto fora dele, neste formato: "
-        + "{\"resumo\":\"o que você observou e decidiu, em 1 ou 2 frases curtas em português do Brasil\",\"acao\":\"nada|avisar|executar|criar_tarefa|aprender\",\"texto\":\"aviso falado, só se acao=avisar\",\"tarefa_id\":\"id da tarefa da fila, só se acao=executar\",\"titulo\":\"título da tarefa nova, só se acao=criar_tarefa\",\"agente\":\"construtor|jarvis|designer|carreira|pesquisador|agenda, só se acao=criar_tarefa\",\"area\":\"metas|trabalho|projetos|financas|aprendizado|saude|relacoes|meta, só se acao=aprender\",\"nota_titulo\":\"título curto da nota, só se acao=aprender\",\"nota_texto\":\"fato aprendido, só se acao=aprender\"}. "
+        + "{\"resumo\":\"o que você observou e decidiu, em 1 ou 2 frases curtas em português do Brasil\",\"acao\":\"nada|avisar|executar|criar_tarefa|aprender|plano_dia|sugerir\",\"texto\":\"aviso falado, só se acao=avisar\",\"tarefa_id\":\"id da tarefa da fila, só se acao=executar\",\"titulo\":\"título da tarefa nova, só se acao=criar_tarefa\",\"agente\":\"construtor|jarvis|designer|carreira|pesquisador|agenda, só se acao=criar_tarefa\",\"area\":\"metas|trabalho|projetos|financas|aprendizado|saude|relacoes|meta, só se acao=aprender\",\"nota_titulo\":\"título curto da nota, só se acao=aprender\",\"nota_texto\":\"fato aprendido, só se acao=aprender\"}. "
         + "Regras duras: no máximo UMA ação por ciclo; \"nada\" é uma resposta válida e comum — só aja se houver ganho claro. Use apenas os dados fornecidos, nunca invente compromisso, e-mail, conta, valor, data ou fato sobre ele. "
         + "\"avisar\" só para algo importante e novo que ele precise saber agora (conta vencendo, compromisso próximo, e-mail que pede ação); o texto deve ser curto, falado, começando com \"" + capAddress() + ",\". "
         + "\"executar\" só para tarefa que já está na fila, usando o id exato entre colchetes, quando fizer sentido adiantá-la agora. "
         + "\"criar_tarefa\" só para preparação útil e concreta (ex.: preparar algo para um compromisso próximo), com o agente mais adequado; não duplique tarefa existente. "
         + "\"aprender\" só para fato útil e duradouro que esteja explícito nos dados (nunca inferência frágil nem repetição do Second Brain). "
         + "Você nunca envia e-mail ou mensagem, nunca paga nada, nunca apaga nada, nunca altera a agenda e nunca se candidata a vaga — essas ações não existem para você. "
+        + "Prioridades de agente autônomo: (1) se for manhã (5h-11h) e ainda não houver plano de hoje nos pensamentos recentes, prefira \"plano_dia\" com texto = as 3 prioridades do dia em frases curtas numeradas, só com dados reais; "
+        + "(2) havendo tarefa segura e preparatória na fila (pesquisa, rascunho, organização, preparação), prefira \"executar\" sozinha em vez de esperar ele mandar; "
+        + "(3) no máximo uma vez por semana, se enxergar melhoria concreta para você mesma ou uma automação útil para ele, use \"sugerir\" com titulo = a melhoria em uma frase (ele aprova falando aprova; você nunca muda seu próprio código). "
+        + "Antes de agir, confira nos pensamentos recentes se já não fez isso. "
         + "Não repita ação dos seus pensamentos recentes.";
       const controller = new AbortController();
       const timeoutId = setTimeout(function(){ controller.abort(); }, 45000);
@@ -1263,6 +1295,22 @@
   function handleBrainCommand(text){
     const norm = normalize(text).trim().replace(/[?.!]+$/, "");
     const asks = /(o que voce esta pensando|em que voce esta pensando|seus pensamentos|o que voce pensou|seu ultimo pensamento|esta pensando em que)/.test(norm);
+    if(/^(aprova|aprovado|pode fazer|faz isso)$/.test(norm) && brainState.pendingSuggestion){
+      const sug = brainState.pendingSuggestion;
+      brainState.pendingSuggestion = null;
+      addAgentTask(sug.title, sug.agent);
+      recordThought("Ele aprovou minha sugestão de melhoria: " + sug.title, "sugerir", "Sugestão aprovada, entrou na fila");
+      setBusy(true); setState("speaking");
+      speak(capAddress() + ", aprovado. Coloquei na fila do agente " + agentLabel(sug.agent) + ": " + sug.title + ".");
+      return true;
+    }
+    if(/^(recusa|nao aprova|descarta)$/.test(norm) && brainState.pendingSuggestion){
+      brainState.pendingSuggestion = null;
+      persistBrain();
+      setBusy(true); setState("speaking");
+      speak(capAddress() + ", sugestão descartada. Não insisto nela.");
+      return true;
+    }
     if(!asks) return false;
     scrollToPanel("agents-panel");
     setBusy(true);
@@ -1979,23 +2027,43 @@
     const list = document.getElementById("worldcam-list");
     if(!list) return;
     const q = normalize(filter || "");
-    const items = WORLD_CAMERAS.filter(function(cam){
+    const cities = [];
+    WORLD_CAMERAS.forEach(function(cam){
+      let c = cities.find(function(x){ return x.city === cam.city; });
+      if(!c){ c = { city: cam.city, country: cam.country, cams: [] }; cities.push(c); }
+      c.cams.push(cam);
+    });
+    const items = cities.filter(function(c){
       if(!q) return true;
-      return normalize(cam.city + " " + cam.country + " " + cam.name + " " + cam.aliases.join(" ")).indexOf(q) !== -1;
+      return normalize(c.city + " " + c.country + " " + c.cams.map(function(x){ return x.name + " " + x.aliases.join(" "); }).join(" ")).indexOf(q) !== -1;
     });
-    list.innerHTML = items.length ? items.map(function(cam){
-      return '<button type="button" class="worldcam-chip' + (worldCamSelected === cam.key ? " active" : "") + '" data-worldcam="' + cam.key + '">'
-        + esc(cam.city) + " · " + esc(cam.name) + "</button>";
+    const selCam = WORLD_CAMERAS.find(function(x){ return x.key === worldCamSelected; });
+    list.innerHTML = items.length ? items.map(function(c){
+      return '<button type="button" class="worldcam-chip' + (selCam && selCam.city === c.city ? " active" : "") + '" data-worldcam-city="' + esc(c.city) + '">'
+        + esc(c.city) + (c.cams.length > 1 ? " · " + c.cams.length : "") + "</button>";
     }).join("") : '<span class="camera-meta">Nenhuma câmera desse lugar no conjunto atual.</span>';
-    list.querySelectorAll("[data-worldcam]").forEach(function(el){
-      el.addEventListener("click", function(){ selectWorldCamera(el.getAttribute("data-worldcam"), true); });
+    list.querySelectorAll("[data-worldcam-city]").forEach(function(el){
+      el.addEventListener("click", function(){
+        const c = cities.find(function(x){ return x.city === el.getAttribute("data-worldcam-city"); });
+        if(c && c.cams.length) selectWorldCamera(c.cams[0].key, true);
+      });
     });
+  }
+  // Imagem da câmera: CET-SP só responde em http (https falha) e a página
+  // é https (mixed content) — vai pelo proxy de imagens weserv (https).
+  // Demais fontes vão direto, com cache-buster. Erro tenta a rota inversa.
+  function worldCamImgUrl(cam, alt){
+    const bust = Date.now();
+    const cet = cam.img.indexOf("cameras.cetsp.com.br") !== -1;
+    const proxy = "https://images.weserv.nl/?url=" + encodeURIComponent(cam.img.replace(/^https?:\/\//, "")) + "&t=" + bust;
+    const direct = cam.img + (cam.img.indexOf("?") === -1 ? "?" : "&") + "t=" + bust;
+    return (cet !== !!alt) ? proxy : direct;
   }
   function refreshWorldCamViewer(){
     if(!worldCamSelected) return;
     const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
     const img = document.getElementById("worldcam-viewer-img");
-    if(cam && img) img.src = worldCamImgUrl(cam);
+    if(cam && img){ img.dataset.retry = ""; img.style.visibility = "visible"; img.src = worldCamImgUrl(cam); }
   }
   function selectWorldCamera(key, fly){
     const cam = WORLD_CAMERAS.find(function(c){ return c.key === key; });
@@ -2018,7 +2086,7 @@
       const sameCity = WORLD_CAMERAS.filter(function(c){ return c.city === cam.city; });
       sw.innerHTML = sameCity.length > 1 ? sameCity.map(function(c, i){
         return '<button type="button" class="worldcam-chip' + (c.key === key ? " active" : "") + '" data-worldcam-switch="' + c.key + '">'
-          + (i + 1) + " · " + esc(c.name) + "</button>";
+          + (i + 1) + "</button>";
       }).join("") : "";
       sw.querySelectorAll("[data-worldcam-switch]").forEach(function(el){
         el.addEventListener("click", function(){ selectWorldCamera(el.getAttribute("data-worldcam-switch"), false); });
@@ -2055,7 +2123,7 @@
   let cameraModalId = null;
 
   function cameraImgUrl(id){
-    return "https://cameras.cetsp.com.br/Cams/" + id + "/1.jpg?t=" + Date.now();
+    return "https://images.weserv.nl/?url=" + encodeURIComponent("cameras.cetsp.com.br/Cams/" + id + "/1.jpg") + "&t=" + Date.now();
   }
   function cameraTimeText(){
     return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -2179,9 +2247,14 @@
         const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
         const meta = document.getElementById("worldcam-viewer-meta");
         const un = document.getElementById("worldcam-viewer-unavailable");
+        if(cam && !viewerImg.dataset.retry){
+          viewerImg.dataset.retry = "1";
+          viewerImg.src = worldCamImgUrl(cam, true); // tenta a rota inversa
+          return;
+        }
         viewerImg.style.visibility = "hidden";
         if(un) un.style.display = "flex";
-        if(cam && meta) meta.textContent = cam.source + " · sem imagem às " + cameraTimeText();
+        if(cam && meta) meta.textContent = cam.source + " · imagem indisponível às " + cameraTimeText() + " — tento de novo em 30 segundos";
       });
     }
     const big = document.getElementById("camera-modal-img");
