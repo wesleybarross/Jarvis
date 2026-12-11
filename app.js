@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "2.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -80,6 +80,7 @@
   const SETTINGS_DOC_ID = "settings";
   const AGENTS_DOC_ID = "agents_tasks"; // tarefas dos agentes, mesmo esquema do doc de settings
   const BRAIN_DOC_ID = "brain_thoughts"; // pensamentos do cérebro ativo, mesmo esquema
+  const REMINDERS_DOC_ID = "reminders"; // lembretes por voz (v3.0), mesmo esquema
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
@@ -149,7 +150,7 @@
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
-        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID || doc.id === BRAIN_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
+        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID || doc.id === BRAIN_DOC_ID || doc.id === REMINDERS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
     }catch(e){ setCloudStatus("off"); }
   }
@@ -609,6 +610,9 @@
   function autonomyTick(){
     if(!appInitialized || lockVisible || document.hidden) return;
     updateBriefingButton(); // saudação do botão acompanha a virada do horário
+    checkReminders(); // lembrete na hora marcada (mesmo com "Agir sozinha" desligado)
+    renderLiveCards();
+    ensureListening();
     processAnnounceQueue();
     // Notícias em tempo real: atualiza a cada ~10 min com ela aberta e
     // desbloqueada (independente do "Agir sozinha"; o aviso falado de
@@ -1596,6 +1600,7 @@
   }
   function renderNews(){
     lastNewsRenderMin = Math.floor(Date.now() / 60000);
+    renderLiveCards();
     const list = document.getElementById("news-list");
     const updated = document.getElementById("news-updated");
     const warning = document.getElementById("news-warning");
@@ -1767,6 +1772,8 @@
     list.push({ label: "Minhas tarefas", cmd: "Minhas tarefas" });
     list.push({ label: "O que você está pensando", cmd: "O que você está pensando" });
     list.push({ label: "Adiciona tarefa: …", fill: "Adiciona tarefa: " });
+    list.push({ label: "Me lembra de …", fill: "Me lembra de " });
+    list.push({ label: "Meus lembretes", cmd: "Meus lembretes" });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
     if(fila.length){
@@ -1892,6 +1899,510 @@
     }, 1000);
   }
 
+
+  /* ===================== MODO VIVO 3.0 =====================
+     Escuta contínua com palavra de ativação, conversa contínua, orbe
+     reativo, cartões vivos, lembretes por voz e aprendizado explícito.
+     Privacidade: o microfone só liga com permissão já concedida ou ação
+     clara dele (botão Falar/orbe/indicador/configurações); indicador
+     sempre visível; áudio não é gravado nem enviado além do
+     reconhecimento do próprio navegador. Pausa atrás do desbloqueio,
+     com a aba oculta e enquanto ela fala (não ouve a própria voz). */
+  const LIVE_LISTEN_KEY = "jarvis_live_listen";
+  const MIC_GRANTED_KEY = "jarvis_mic_granted";
+  const REMINDERS_LS_KEY = "jarvis_reminders";
+  const FOLLOWUP_MS = 9000; // janela para emendar a próxima pergunta
+  let recognitionRunning = false;
+  let recognitionRestartTimer = null;
+  let recognitionRestartDelay = 700;
+  let micDenied = false;
+  let followUpUntil = 0;
+  let followUpTimer = null;
+  let lastVoiceAt = 0;
+  let remindersState = loadRemindersState();
+  let remindersSaveTimer = null;
+  let remindersCheckedOnOpen = false;
+
+  function getLiveListen(){ try{ return localStorage.getItem(LIVE_LISTEN_KEY) !== "0"; }catch(e){ return true; } }
+  function micGranted(){ try{ return localStorage.getItem(MIC_GRANTED_KEY) === "1"; }catch(e){ return false; } }
+  function setMicGranted(v){
+    try{
+      if(v) localStorage.setItem(MIC_GRANTED_KEY, "1");
+      else localStorage.removeItem(MIC_GRANTED_KEY);
+    }catch(e){}
+  }
+  function shouldListen(){
+    return !!(recognition && appInitialized && !lockVisible && !document.hidden && !busy
+      && getLiveListen() && micGranted() && !micDenied);
+  }
+  function updateListenIndicator(){
+    const el = document.getElementById("live-listen-indicator");
+    if(!el) return;
+    const dot = el.querySelector(".live-dot");
+    const txt = el.querySelector(".live-text");
+    let cls = "live-indicator", label = "";
+    if(!recognition){
+      cls += " off"; label = "Escuta por voz indisponível neste navegador";
+    } else if(micDenied){
+      cls += " off"; label = "Microfone bloqueado — libere a permissão no navegador";
+    } else if(!getLiveListen()){
+      cls += " off"; label = "Escuta contínua desligada — toque para ligar";
+    } else if(!micGranted()){
+      cls += " ask"; label = "Toque para ativar a escuta — diga \"" + CONFIG.wakeWord + "\"";
+    } else if(recognitionRunning){
+      cls += " on"; label = followUpUntil > Date.now()
+        ? "Ouvindo você — pode continuar"
+        : "Ouvindo — diga \"" + CONFIG.wakeWord + "\"";
+    } else {
+      cls += " paused"; label = "Escuta pausada";
+    }
+    el.className = cls;
+    if(txt) txt.textContent = label;
+    if(dot) dot.setAttribute("aria-hidden", "true");
+    el.title = getLiveListen() ? "Toque para desligar a escuta contínua" : "Toque para ligar a escuta contínua";
+  }
+  function stopListening(){
+    if(recognitionRestartTimer){ clearTimeout(recognitionRestartTimer); recognitionRestartTimer = null; }
+    if(recognition && recognitionRunning){
+      try{ recognition.stop(); }catch(e){}
+    }
+    updateListenIndicator();
+  }
+  function ensureListening(){
+    if(shouldListen()){
+      if(!recognitionRunning && !recognitionRestartTimer){
+        try{ recognition.start(); }catch(e){ /* já iniciado */ }
+      }
+    } else if(recognitionRunning && (busy || lockVisible || document.hidden || !getLiveListen())){
+      stopListening();
+    }
+    updateListenIndicator();
+  }
+  function scheduleRecognitionRestart(){
+    if(recognitionRestartTimer || !shouldListen()) return;
+    recognitionRestartTimer = setTimeout(function(){
+      recognitionRestartTimer = null;
+      ensureListening();
+    }, recognitionRestartDelay);
+    recognitionRestartDelay = Math.min(6000, Math.round(recognitionRestartDelay * 1.6));
+  }
+  // Ativação clara dele: toque no indicador/Falar/orbe ou nas
+  // configurações. É aqui — e só aqui — que o navegador pode pedir o
+  // microfone pela primeira vez.
+  function enableLiveListen(fromGesture){
+    try{ localStorage.setItem(LIVE_LISTEN_KEY, "1"); }catch(e){}
+    if(fromGesture){ micDenied = false; setMicGranted(true); }
+    recognitionRestartDelay = 700;
+    ensureListening();
+    cloudSaveSettings();
+  }
+  function disableLiveListen(){
+    try{ localStorage.setItem(LIVE_LISTEN_KEY, "0"); }catch(e){}
+    followUpUntil = 0;
+    awaitingCommand = false;
+    stopListening();
+    if(!busy) setState("idle");
+    updateListenIndicator();
+    cloudSaveSettings();
+  }
+  function initLiveMode(){
+    const el = document.getElementById("live-listen-indicator");
+    if(el){
+      el.addEventListener("click", function(){
+        if(getLiveListen() && micGranted() && !micDenied) disableLiveListen();
+        else enableLiveListen(true);
+      });
+    }
+    // Se a permissão já foi concedida antes, a escuta liga sozinha;
+    // sem permissão conhecida, nada de pedir microfone do nada.
+    try{
+      if(navigator.permissions && navigator.permissions.query){
+        navigator.permissions.query({ name: "microphone" }).then(function(st){
+          if(st.state === "granted"){ setMicGranted(true); micDenied = false; }
+          if(st.state === "denied"){ setMicGranted(false); micDenied = true; }
+          ensureListening();
+        }).catch(function(){ ensureListening(); });
+      }
+    }catch(e){}
+    document.addEventListener("visibilitychange", function(){
+      if(document.hidden) stopListening();
+      else ensureListening();
+    });
+    cloudLoadReminders();
+    renderReminders();
+    renderLiveCards();
+    updateListenIndicator();
+    ensureListening();
+  }
+  // Conversa contínua: terminou de falar com ele (interação por voz
+  // recente), ela volta a escutar por alguns segundos sem exigir a
+  // palavra de ativação de novo. Silêncio: volta à espera.
+  function maybeOpenFollowUp(){
+    if(!getLiveListen() || !micGranted() || micDenied) return;
+    if(Date.now() - lastVoiceAt > 120000) return; // só em conversa por voz
+    if(lockVisible || document.hidden || !appInitialized) return;
+    followUpUntil = Date.now() + FOLLOWUP_MS;
+    setState("listening");
+    document.getElementById("status-line").textContent = "OUVINDO — PODE CONTINUAR";
+    if(followUpTimer) clearTimeout(followUpTimer);
+    followUpTimer = setTimeout(function(){
+      followUpUntil = 0;
+      if(!busy && !awaitingCommand) setState("idle");
+      updateListenIndicator();
+    }, FOLLOWUP_MS);
+    ensureListening();
+    updateListenIndicator();
+  }
+  function handleLiveCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    if(/^(?:jarvis[, ]+)?(?:para|pare) de ouvir$/.test(norm)
+      || /^(?:jarvis[, ]+)?desliga(?:r)? (?:a )?escuta/.test(norm)
+      || /^(?:jarvis[, ]+)?desativa(?:r)? (?:a )?escuta/.test(norm)){
+      disableLiveListen();
+      setBusy(true); setState("speaking");
+      speak("Escuta contínua desligada, " + CONFIG.address + ". Toque em Falar quando precisar de mim.");
+      return true;
+    }
+    if(/^(?:jarvis[, ]+)?liga(?:r)? (?:a )?escuta/.test(norm)
+      || /^(?:jarvis[, ]+)?ativa(?:r)? (?:a )?escuta/.test(norm)
+      || /^(?:jarvis[, ]+)?volta a ouvir$/.test(norm)){
+      enableLiveListen(true);
+      setBusy(true); setState("speaking");
+      speak("Escuta contínua ligada, " + CONFIG.address + ". É só dizer " + CONFIG.wakeWord + ".");
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------- Cartões vivos da tela inicial ---------- */
+  function liveCard(id, icon, title, main, sub, cmd){
+    return "<button type=\"button\" class=\"live-card\" data-live-card=\"" + id + "\""
+      + (cmd ? " data-cmd=\"" + esc(cmd) + "\"" : "") + ">"
+      + "<span class=\"live-card-head\">" + icon + " " + esc(title) + "</span>"
+      + "<span class=\"live-card-main\">" + esc(main) + "</span>"
+      + (sub ? "<span class=\"live-card-sub\">" + esc(sub) + "</span>" : "")
+      + "</button>";
+  }
+  function renderLiveCards(){
+    const wrap = document.getElementById("live-cards");
+    if(!wrap) return;
+    const cards = [];
+    // Clima
+    if(typeof weatherData !== "undefined" && weatherData){
+      cards.push(liveCard("clima", "🌡️", "Clima",
+        weatherData.temp + "°C · " + weatherData.desc,
+        "São Paulo · umidade " + weatherData.humidity + "%", "Como está o clima em São Paulo?"));
+    } else {
+      cards.push(liveCard("clima", "🌡️", "Clima", "Carregando…", "São Paulo", ""));
+    }
+    // Agenda + E-mails (Google)
+    const gFresh = (typeof googleData !== "undefined" && googleData)
+      && (Date.now() - googleData.at < 30 * 60000);
+    if(googleConnected() && gFresh){
+      const future = (googleData.events || []).filter(function(e){ return !e.allDay && e.ts > Date.now(); });
+      if(future.length){
+        cards.push(liveCard("agenda", "🗓️", "Agenda",
+          future[0].time + " · " + future[0].title,
+          "livre até lá", "Minha agenda de hoje"));
+      } else {
+        cards.push(liveCard("agenda", "🗓️", "Agenda", "Sem compromissos restantes hoje", "", "Minha agenda de hoje"));
+      }
+      if(googleData.unreadTotal !== null && googleData.unreadTotal !== undefined){
+        const billKeys = {};
+        (googleData.bills || []).forEach(function(b){ billKeys[normalize(b.subject + "|" + b.from)] = true; });
+        let attention = 0;
+        (googleData.unread || []).forEach(function(m){
+          if(mailAttentionReason(m, !!billKeys[normalize(m.subject + "|" + m.from)])) attention++;
+        });
+        cards.push(liveCard("emails", "✉️", "E-mails",
+          googleData.unreadTotal + (googleData.unreadTotal === 1 ? " não lido" : " não lidos"),
+          attention ? attention + (attention === 1 ? " pede atenção" : " pedem atenção") : "nada urgente",
+          "Meus e-mails"));
+      }
+    } else if(googleConnected()){
+      cards.push(liveCard("agenda", "🗓️", "Agenda", "Toque para ver o dia", "", "Minha agenda de hoje"));
+      cards.push(liveCard("emails", "✉️", "E-mails", "Toque para verificar", "", "Meus e-mails"));
+    } else {
+      cards.push(liveCard("agenda", "🗓️", "Agenda", "Google não conectado", "conecte nas configurações", ""));
+      cards.push(liveCard("emails", "✉️", "E-mails", "Google não conectado", "conecte nas configurações", ""));
+    }
+    // Tarefas dos agentes
+    const fila = tasksByStatus("fila"), exec = tasksByStatus("executando");
+    cards.push(liveCard("tarefas", "🛰️", "Tarefas",
+      exec.length ? "Executando: " + exec[0].title : (fila.length ? fila.length + (fila.length === 1 ? " na fila" : " na fila") : "Fila vazia"),
+      exec.length && fila.length ? fila.length + " aguardando" : (exec.length ? agentLabel(exec[0].agent) + " trabalhando" : ""),
+      "Minhas tarefas"));
+    // Lembretes
+    const nextRem = remindersState.items
+      .filter(function(r){ return !r.done && r.at > Date.now(); })
+      .sort(function(a, b){ return a.at - b.at; })[0];
+    cards.push(liveCard("lembretes", "⏰", "Lembretes",
+      nextRem ? reminderTimeText(nextRem.at) + " · " + nextRem.text : "Nenhum lembrete",
+      nextRem ? "" : "diga \"me lembra de…\"",
+      "Meus lembretes"));
+    // Notícias
+    if(typeof newsItems !== "undefined" && newsItems.length){
+      cards.push(liveCard("noticias", "📰", "Notícias", newsItems[0].title,
+        (newsItems[0].source || "") + (newsItems[0].at ? " · " + relativeTime(newsItems[0].at) : ""),
+        "Últimas notícias"));
+    } else {
+      cards.push(liveCard("noticias", "📰", "Notícias", "Carregando manchetes…", "", "Últimas notícias"));
+    }
+    wrap.innerHTML = cards.join("");
+    wrap.querySelectorAll("[data-live-card]").forEach(function(card){
+      card.addEventListener("click", function(){
+        const cmd = card.getAttribute("data-cmd");
+        if(cmd && !busy) processCommand(cmd);
+      });
+    });
+  }
+
+  /* ---------- Lembretes por voz ---------- */
+  function loadRemindersState(){
+    try{
+      const p = JSON.parse(localStorage.getItem(REMINDERS_LS_KEY) || "null");
+      if(p && Array.isArray(p.items)){
+        return {
+          items: p.items.filter(function(r){ return r && r.id && r.text && r.at; }).slice(0, 60),
+          deleted: Array.isArray(p.deleted) ? p.deleted.slice(0, 120) : []
+        };
+      }
+    }catch(e){}
+    return { items: [], deleted: [] };
+  }
+  function persistReminders(){
+    remindersState.items = remindersState.items.slice(0, 60);
+    remindersState.deleted = remindersState.deleted.slice(0, 120);
+    try{ localStorage.setItem(REMINDERS_LS_KEY, JSON.stringify(remindersState)); }catch(e){}
+    cloudSaveReminders();
+    renderReminders();
+    renderLiveCards();
+  }
+  function cloudSaveReminders(){
+    if(!db) return;
+    if(remindersSaveTimer) clearTimeout(remindersSaveTimer);
+    remindersSaveTimer = setTimeout(function(){
+      try{
+        db.collection("jarvis_notes").doc(REMINDERS_DOC_ID).set({
+          items: remindersState.items,
+          deleted: remindersState.deleted,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true }).catch(function(){});
+      }catch(e){}
+    }, 500);
+  }
+  function cloudLoadReminders(){
+    if(!db) return;
+    db.collection("jarvis_notes").doc(REMINDERS_DOC_ID).get().then(function(doc){
+      if(doc.exists){
+        const d = doc.data() || {};
+        const deleted = {};
+        remindersState.deleted.concat(Array.isArray(d.deleted) ? d.deleted : [])
+          .forEach(function(id){ deleted[id] = true; });
+        const byId = {};
+        (Array.isArray(d.items) ? d.items : []).concat(remindersState.items).forEach(function(r){
+          if(!r || !r.id || deleted[r.id]) return;
+          const cur = byId[r.id];
+          if(!cur || (r.updatedAt || 0) >= (cur.updatedAt || 0)) byId[r.id] = r;
+        });
+        remindersState.items = Object.keys(byId).map(function(id){ return byId[id]; })
+          .sort(function(a, b){ return a.at - b.at; }).slice(0, 60);
+        remindersState.deleted = Object.keys(deleted).slice(0, 120);
+      }
+      persistReminders();
+    }).catch(function(){});
+  }
+  function reminderTimeText(at){
+    const d = new Date(at), now = new Date();
+    const hh = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const isTomorrow = d.getFullYear() === tomorrow.getFullYear() && d.getMonth() === tomorrow.getMonth() && d.getDate() === tomorrow.getDate();
+    if(sameDay) return "hoje às " + hh;
+    if(isTomorrow) return "amanhã às " + hh;
+    return ("0" + d.getDate()).slice(-2) + "/" + ("0" + (d.getMonth() + 1)).slice(-2) + " às " + hh;
+  }
+  function renderReminders(){
+    const list = document.getElementById("reminders-list");
+    const count = document.getElementById("reminders-count");
+    if(!list) return;
+    const upcoming = remindersState.items
+      .filter(function(r){ return !r.done; })
+      .sort(function(a, b){ return a.at - b.at; });
+    if(count) count.textContent = upcoming.length
+      ? upcoming.length + (upcoming.length === 1 ? " lembrete" : " lembretes") : "";
+    if(!upcoming.length){
+      list.innerHTML = "<div class=\"reminders-empty\">Nenhum lembrete. Diga \"me lembra de ligar para o cliente às 15h\".</div>";
+      return;
+    }
+    list.innerHTML = upcoming.map(function(r){
+      const overdue = r.at <= Date.now();
+      return "<div class=\"reminder-item" + (overdue ? " overdue" : "") + "\">"
+        + "<span class=\"reminder-when\">" + esc(reminderTimeText(r.at)) + "</span>"
+        + "<span class=\"reminder-text\">" + esc(r.text) + "</span>"
+        + "<button type=\"button\" class=\"reminder-del\" data-reminder-del=\"" + esc(r.id) + "\" title=\"Apagar lembrete\">✕</button>"
+        + "</div>";
+    }).join("");
+    list.querySelectorAll("[data-reminder-del]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        deleteReminder(btn.getAttribute("data-reminder-del"));
+      });
+    });
+  }
+  function deleteReminder(id){
+    remindersState.items = remindersState.items.filter(function(r){ return r.id !== id; });
+    if(remindersState.deleted.indexOf(id) === -1) remindersState.deleted.push(id);
+    persistReminders();
+  }
+  function addReminder(text, at){
+    const item = {
+      id: "rem" + Date.now() + Math.floor(Math.random() * 1000),
+      text: text, at: at, done: false, notifiedAt: 0, updatedAt: Date.now()
+    };
+    remindersState.items.push(item);
+    persistReminders();
+    return item;
+  }
+  // Vigia dos lembretes (chamada pela autonomia a cada 30s e na
+  // abertura): avisa falando + toast na hora marcada com ela aberta.
+  // Vencido enquanto ela estava fechada: avisa ao abrir, com honestidade.
+  function checkReminders(){
+    if(!appInitialized || lockVisible || document.hidden) return;
+    const now = Date.now();
+    let changed = false;
+    remindersState.items.forEach(function(r){
+      if(r.done || r.notifiedAt || r.at > now) return;
+      r.notifiedAt = now;
+      r.done = true;
+      r.updatedAt = now;
+      changed = true;
+      const lateMin = Math.round((now - r.at) / 60000);
+      const msg = (!remindersCheckedOnOpen && lateMin >= 2)
+        ? capAddress() + ", enquanto eu estava fechada venceu um lembrete: " + r.text
+          + " (era " + reminderTimeText(r.at) + ")."
+        : capAddress() + ", lembrete: " + r.text + ".";
+      announce(msg, "reminder-" + r.id);
+    });
+    remindersCheckedOnOpen = true;
+    if(changed) persistReminders();
+    else renderReminders();
+  }
+  function parseReminderWhen(norm){
+    // "em 20 minutos" / "em 2 horas"
+    let m = norm.match(/\bem\s+(\d{1,3})\s*(minutos?|min|horas?|h)\b/);
+    if(m){
+      const n = parseInt(m[1], 10);
+      const ms = /^h/.test(m[2]) ? n * 3600000 : n * 60000;
+      return { at: Date.now() + ms, matched: m[0] };
+    }
+    // "daqui a 20 minutos"
+    m = norm.match(/\bdaqui\s+a\s+(\d{1,3})\s*(minutos?|min|horas?|h)\b/);
+    if(m){
+      const n = parseInt(m[1], 10);
+      const ms = /^h/.test(m[2]) ? n * 3600000 : n * 60000;
+      return { at: Date.now() + ms, matched: m[0] };
+    }
+    // "às 15h" / "as 15:30" / "15 horas" (+ "amanhã")
+    m = norm.match(/\b(?:as|a)\s+(\d{1,2})(?:[:h](\d{2}))?\s*h?\b/) || norm.match(/\b(\d{1,2})\s*horas?\b/);
+    if(m){
+      const hh = parseInt(m[1], 10), mm = m[2] ? parseInt(m[2], 10) : 0;
+      if(hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59){
+        const d = new Date();
+        d.setHours(hh, mm, 0, 0);
+        if(norm.indexOf("amanha") !== -1) d.setDate(d.getDate() + 1);
+        else if(d.getTime() <= Date.now()) d.setDate(d.getDate() + 1); // já passou: amanhã
+        return { at: d.getTime(), matched: m[0] };
+      }
+    }
+    return null;
+  }
+  function handleReminderCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    function reply(msg){
+      document.getElementById("said-line").textContent = '"' + text + '"';
+      setBusy(true); setState("speaking");
+      speak(msg);
+      return true;
+    }
+    // Listar
+    if(/^(?:jarvis[, ]+)?(?:quais sao |me fala |mostra )?(?:os |meus )?lembretes$/.test(norm)
+      || norm === "meus lembretes"){
+      const upcoming = remindersState.items
+        .filter(function(r){ return !r.done; })
+        .sort(function(a, b){ return a.at - b.at; });
+      if(!upcoming.length) return reply("Você não tem lembretes, " + CONFIG.address + ".");
+      const parts = upcoming.slice(0, 5).map(function(r){
+        return r.text + ", " + reminderTimeText(r.at);
+      });
+      return reply("Seus lembretes, " + CONFIG.address + ": " + parts.join("; ") + ".");
+    }
+    // Cancelar
+    const cancel = norm.match(/^(?:jarvis[, ]+)?(?:cancela|cancelar|apaga|apagar|remove|remover|exclui|excluir)\s+(?:o\s+)?lembrete\s+(?:de\s+)?(.+)$/);
+    if(cancel){
+      const q = cancel[1].trim();
+      const target = remindersState.items.find(function(r){
+        return !r.done && normalize(r.text).indexOf(q) !== -1;
+      });
+      if(!target) return reply("Não encontrei esse lembrete, " + CONFIG.address + ".");
+      deleteReminder(target.id);
+      return reply("Lembrete cancelado, " + CONFIG.address + ": " + target.text + ".");
+    }
+    // Criar: "me lembra de X às 15h" / "me lembra em 20 minutos de X" /
+    // "cria um lembrete para X amanhã às 9h"
+    const create = norm.match(/^(?:jarvis[, ]+)?(?:me\s+lembra|lembra|cria(?:r)?\s+(?:um\s+)?lembrete|coloca\s+(?:um\s+)?lembrete|agenda\s+(?:um\s+)?lembrete)\b\s*(.*)$/);
+    if(create){
+      let rest = create[1].trim();
+      const when = parseReminderWhen(rest);
+      if(!when){
+        return reply("Para quando, " + CONFIG.address + "? Diga, por exemplo: me lembra de "
+          + (rest.replace(/^(de|para|pra)\s+/, "") || "ligar para o cliente") + " às 15h.");
+      }
+      rest = rest.replace(when.matched, " ")
+        .replace(/\bamanha\b/g, " ")
+        .replace(/\s+/g, " ").trim()
+        .replace(/^(de|para|pra|que)\s+/, "").trim();
+      if(!rest) return reply("Lembrar de quê, " + CONFIG.address + "?");
+      const label = rest.charAt(0).toUpperCase() + rest.slice(1);
+      addReminder(label, when.at);
+      return reply("Anotado, " + CONFIG.address + ". Vou te lembrar de " + rest
+        + " " + reminderTimeText(when.at) + ", comigo aberta. Se eu estiver fechada, aviso assim que abrir.");
+    }
+    return false;
+  }
+
+  /* ---------- Aprendizado explícito de conversa ---------- */
+  // Só fato dito por ele, com as palavras dele: "lembra que...",
+  // "eu prefiro...", "meu trabalho é...". Guarda no Second Brain sem
+  // sobrescrever nota existente de outro assunto.
+  function handleLearnCommand(text){
+    const raw = String(text || "").trim();
+    const norm = normalize(raw);
+    let fact = "";
+    let m = raw.match(/^(?:jarvis[, ]+)?lembra que\s+(.+)$/i);
+    if(m) fact = m[1].trim();
+    else if(/^eu prefiro\b/.test(norm) || /^minha preferencia\b/.test(norm)
+      || /^meu trabalho e\b/.test(norm) || /^eu trabalho\b/.test(norm)
+      || /^eu moro\b/.test(norm) || /^meu nome e\b/.test(norm)){
+      fact = raw.replace(/^(?:jarvis[, ]+)/i, "").trim();
+    }
+    if(!fact || fact.length < 8) return false;
+    fact = fact.replace(/[.!]+$/, "");
+    const title = "Aprendido: " + fact.slice(0, 42);
+    const existing = notesState.find(function(n){
+      return normalize(n.body).indexOf(normalize(fact)) !== -1;
+    });
+    document.getElementById("said-line").textContent = '"' + text + '"';
+    setBusy(true); setState("speaking");
+    if(existing){
+      speak("Isso eu já guardei no Second Brain, " + CONFIG.address + ".");
+      return true;
+    }
+    saveOrUpdateNote("meta", title, fact.charAt(0).toUpperCase() + fact.slice(1) + ".");
+    speak("Guardado no Second Brain, " + CONFIG.address + ". Vou levar isso em conta nas respostas.");
+    return true;
+  }
+
+
   /* ===================== BOOT / ATIVAÇÃO ===================== */
   let appInitialized = false; // true depois que o app abre (ativação ou desbloqueio)
   window.addEventListener("load", function(){
@@ -1956,6 +2467,8 @@
     if(briefingCloseBtn) briefingCloseBtn.addEventListener("click", closeBriefingPanel);
     document.getElementById("stop-btn").addEventListener("click", function(){
       pendingOpenSpeech = null; // interromper também cancela a fala de abertura esperando toque
+      followUpUntil = 0; // e encerra a conversa contínua
+      if(followUpTimer){ clearTimeout(followUpTimer); followUpTimer = null; }
       cancelBriefing(); // para o avanço das partes/cartões do briefing na hora
       try{ speechSynthesis.cancel(); }catch(e){}
       stopCloudAudio();
@@ -2133,6 +2646,10 @@
       try{ localStorage.setItem(AUTO_MEETING_KEY, this.checked ? "1" : "0"); }catch(e){}
       cloudSaveSettings();
     });
+    document.getElementById("live-listen-input").addEventListener("change", function(){
+      if(this.checked) enableLiveListen(true); // gesto dele: pode pedir o microfone
+      else disableLiveListen();
+    });
     document.getElementById("auto-news-input").addEventListener("change", function(){
       try{ localStorage.setItem(AUTO_NEWS_KEY, this.checked ? "1" : "0"); }catch(e){}
       cloudSaveSettings();
@@ -2175,7 +2692,7 @@
 
     initVoices();
     initRecognition();
-    startRecognition();
+    initLiveMode(); // escuta contínua (se já permitida), cartões vivos, lembretes
     renderGraph();
     initAgentsUI();
     renderThoughts();
@@ -2201,7 +2718,10 @@
   }
 
   function armCommand(){
+    micDenied = false;
+    setMicGranted(true); // toque dele: o navegador pode pedir o microfone agora
     awaitingCommand = true;
+    ensureListening();
     setState("listening");
     document.getElementById("mic-btn").classList.add("armed");
     document.getElementById("status-line").textContent = "OUÇA — PODE FALAR";
@@ -2234,8 +2754,9 @@
     if(b){
       try{ if(recognition) recognition.stop(); }catch(e){}
     } else {
-      startRecognition();
       setState("idle");
+      ensureListening();
+      maybeOpenFollowUp(); // conversa contínua: escuta a próxima pergunta
       setTimeout(processAnnounceQueue, 900); // aviso esperando sai no intervalo
     }
   }
@@ -2250,38 +2771,81 @@
     recognition = new SR();
     recognition.lang = "pt-BR";
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true; // pulso do orbe enquanto ele fala
 
+    recognition.onstart = function(){
+      recognitionRunning = true;
+      recognitionRestartDelay = 700;
+      setMicGranted(true);
+      micDenied = false;
+      updateListenIndicator();
+    };
+    recognition.onspeechstart = function(){
+      const orb = document.getElementById("orb");
+      if(orb) orb.classList.add("voice-active");
+    };
+    recognition.onspeechend = function(){
+      const orb = document.getElementById("orb");
+      if(orb) orb.classList.remove("voice-active");
+    };
     recognition.onresult = function(e){
       const last = e.results[e.results.length - 1];
+      const orb = document.getElementById("orb");
+      if(!last.isFinal){
+        // Só o pulso visual do orbe; comando só com resultado final.
+        if(orb){
+          orb.classList.add("voice-active");
+          orb.style.setProperty("--orb-level", String(Math.min(1, last[0].transcript.length / 40)));
+        }
+        return;
+      }
+      if(orb){ orb.classList.remove("voice-active"); orb.style.removeProperty("--orb-level"); }
       const transcript = last[0].transcript.trim();
       if(!transcript) return;
       handleTranscript(transcript);
     };
 
     recognition.onerror = function(e){
-      if(e.error === "not-allowed" || e.error === "permission-denied"){
+      if(e.error === "not-allowed" || e.error === "permission-denied" || e.error === "service-not-allowed"){
+        micDenied = true;
+        setMicGranted(false);
         document.getElementById("status-line").textContent = "MICROFONE BLOQUEADO — LIBERE A PERMISSÃO NO NAVEGADOR";
+        updateListenIndicator();
       }
-      // "no-speech" e outros erros são normais em escuta contínua; o onend cuida do restart.
+      // "no-speech"/"aborted" são normais em escuta em ciclos (Safari
+      // encerra sozinho); o onend agenda a retomada com calma.
     };
 
     recognition.onend = function(){
-      if(!busy){
-        try{ recognition.start(); }catch(e){ /* já iniciado, ignora */ }
-      }
+      recognitionRunning = false;
+      const orb = document.getElementById("orb");
+      if(orb) orb.classList.remove("voice-active");
+      updateListenIndicator();
+      scheduleRecognitionRestart();
     };
   }
 
   function startRecognition(){
-    if(!recognition) return;
-    try{ recognition.start(); }catch(e){ /* "already started" — ignora */ }
+    ensureListening();
   }
 
   function handleTranscript(transcript){
+    lastVoiceAt = Date.now();
     if(awaitingCommand){
       awaitingCommand = false;
+      followUpUntil = 0;
       processCommand(transcript);
+      return;
+    }
+    // Conversa contínua: dentro da janela após a resposta, ele emenda a
+    // próxima pergunta sem repetir a palavra de ativação.
+    if(followUpUntil > Date.now() && !busy){
+      followUpUntil = 0;
+      if(followUpTimer){ clearTimeout(followUpTimer); followUpTimer = null; }
+      const normF = normalize(transcript);
+      const wakeF = normalize(CONFIG.wakeWord);
+      const idxF = normF.indexOf(wakeF);
+      processCommand(idxF === 0 ? transcript.slice(CONFIG.wakeWord.length).trim() || transcript : transcript);
       return;
     }
     const norm = normalize(transcript);
@@ -3230,6 +3794,8 @@
     screen.className = "show lock-style-" + style;
     lockVisible = true;
     lockGranting = false;
+    followUpUntil = 0;
+    stopListening(); // atrás da trava ela não ouve
     lockEnteredPin = "";
     lockFailures = 0;
     lockScanMs = 0;
@@ -3252,6 +3818,7 @@
   function hideLockScreen(){
     const screen = document.getElementById("lock-screen");
     lockVisible = false;
+    ensureListening();
     stopLockStatusCycle();
     stopLockWatch();
     if(lockTypeTimer){ clearInterval(lockTypeTimer); lockTypeTimer = null; }
@@ -3445,6 +4012,7 @@
       autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
       autoSpeakOpen: getSpeakOnOpen(),
       brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(),
+      liveListen: getLiveListen(),
       homeAddress: getHomeAddress(), workAddress: getWorkAddress()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
       // nuvem (ficam só no celular)
@@ -3526,6 +4094,11 @@
       try{ localStorage.setItem(BRAIN_INTERVAL_KEY, String(s.brainInterval)); }catch(e){}
     }
     renderBrainStatus();
+    if(typeof s.liveListen === "boolean"){
+      try{ localStorage.setItem(LIVE_LISTEN_KEY, s.liveListen ? "1" : "0"); }catch(e){}
+      if(!s.liveListen){ followUpUntil = 0; stopListening(); }
+      ensureListening();
+    }
     if(typeof s.homeAddress === "string"){
       try{
         if(s.homeAddress.trim()) localStorage.setItem(HOME_ADDRESS_KEY, s.homeAddress.trim());
@@ -3647,6 +4220,8 @@
     if(autoSpeakOpenI) autoSpeakOpenI.checked = getSpeakOnOpen();
     const brainEnabledI = document.getElementById("brain-enabled-input");
     if(brainEnabledI) brainEnabledI.checked = getBrainEnabled();
+    const liveListenI = document.getElementById("live-listen-input");
+    if(liveListenI) liveListenI.checked = getLiveListen();
     const brainIntervalSel = document.getElementById("brain-interval-select");
     if(brainIntervalSel) brainIntervalSel.value = String(getBrainIntervalMin());
     const homeAddrI = document.getElementById("home-address-input");
@@ -3902,6 +4477,7 @@
           };
           liveWeather = "Clima agora em São Paulo - SP: " + weatherData.temp + "°C, " + desc
             + ", umidade " + weatherData.humidity + "%, vento " + weatherData.wind + " km/h.";
+          renderLiveCards();
           return weatherData;
         })
         .catch(function(){ return weatherData; /* sem clima por enquanto; a resposta segue normal */ });
@@ -4761,6 +5337,11 @@
     // fonte), mesmo sem chave do Gemini — nunca inventam condição/manchete.
     if(handleTrafficCommand(text)){ triageMode = false; return; }
     if(handleNewsCommand(text)){ triageMode = false; return; }
+
+    // Modo vivo: escuta, lembretes e aprendizado explícito são locais.
+    if(handleLiveCommand(text)){ triageMode = false; return; }
+    if(handleReminderCommand(text)){ triageMode = false; return; }
+    if(handleLearnCommand(text)){ triageMode = false; return; }
 
     const key = localStorage.getItem("gemini_key");
     if(!key){

@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v2.2 · REBUILD</div>
+    <div class="boot-version">v3.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -73,6 +73,9 @@
       </button>
       <div class="assist-name">JARVIS</div>
       <div id="status-line" class="status-line">AGUARDANDO "EI JARVIS"</div>
+      <button type="button" id="live-listen-indicator" class="live-indicator paused" title="Escuta contínua">
+        <span class="live-dot"></span><span class="live-text">Escuta contínua</span>
+      </button>
 
       <div class="dialog">
         <div id="said-line" class="said"></div>
@@ -96,6 +99,21 @@
         <input id="text-input" type="text" placeholder="ou digite e tecle Enter">
         <button id="text-send-btn">Enviar</button>
       </div>
+    </div>
+
+    <!-- ===== CARTÕES VIVOS ===== -->
+    <div id="live-cards" class="live-cards" aria-label="Resumo ao vivo"></div>
+
+    <!-- ===== LEMBRETES ===== -->
+    <div class="brain-panel reminders-panel" id="reminders-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">⏰ LEMBRETES</div>
+          <div class="brain-sub">diga "me lembra de ligar para o cliente às 15h" ou "me lembra em 20 minutos de tomar água"</div>
+        </div>
+        <div class="brain-right"><span id="reminders-count" class="brain-count"></span></div>
+      </div>
+      <div id="reminders-list" class="reminders-list"></div>
     </div>
 
     <!-- ===== BRIEFING EM PARTES ===== -->
@@ -367,6 +385,9 @@
           <input id="auto-speak-open-input" type="checkbox" style="width:auto"> Falar ao abrir
         </label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="live-listen-input" type="checkbox" style="width:auto"> Escuta contínua ("ei Jarvis")
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
           <input id="auto-mail-input" type="checkbox" style="width:auto"> Avisar e-mails importantes
         </label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
@@ -376,7 +397,7 @@
           <input id="auto-news-input" type="checkbox" style="width:auto"> Avisar manchete nova
         </label>
       </div>
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">"Falar ao abrir" (ligado): ao desbloquear, ela cumprimenta conforme o horário e dá o resumo sozinha, sem apertar nada — briefing completo na primeira abertura do dia e resumo curto nas seguintes; se o áudio estiver bloqueado (desbloqueio pelo rosto), o resumo fica na tela e ela fala no primeiro toque. Com ela aberta e desbloqueada: briefing automático no horário escolhido (uma vez por dia, sem duplicar o da abertura), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias.</div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">"Falar ao abrir" (ligado): ao desbloquear, ela cumprimenta conforme o horário e dá o resumo sozinha, sem apertar nada — briefing completo na primeira abertura do dia e resumo curto nas seguintes; se o áudio estiver bloqueado (desbloqueio pelo rosto), o resumo fica na tela e ela fala no primeiro toque. Com ela aberta e desbloqueada: briefing automático no horário escolhido (uma vez por dia, sem duplicar o da abertura), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias. "Escuta contínua" (ligada): com o microfone já permitido, ela fica ouvindo e acorda ao ouvir a palavra de ativação, sem apertar botão — o indicador abaixo do orbe mostra quando está ouvindo e desliga num toque (ou diga "para de ouvir"). Depois de responder, ela escuta por alguns segundos para você emendar a próxima pergunta. Ela pausa atrás da tela de desbloqueio, com a aba oculta e enquanto fala. O áudio não é gravado: o reconhecimento é o do próprio navegador. Lembretes por voz ("me lembra de... às 15h") avisam falando com ela aberta; se estiver fechada na hora, ela avisa assim que abrir.</div>
       <label>Cérebro ativo — ela pensando sozinha</label>
       <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
@@ -423,6 +444,6 @@
     </div>
   </div>
 
-<script src="app.js?v=2.2"></script>
+<script src="app.js?v=3.0"></script>
 </body>
 </html>
