@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Teste de login">
+<meta name="theme-color" content="#05070d">
+<meta name="robots" content="noindex">
+<title>Teste de login · Jarvis</title>
+<style>
+  :root{ --bg:#05070d; --card:#0b1220; --line:#16324a; --txt:#d8ecf7; --mut:#7f9db3; --acc:#27d3ff; --ok:#2ee6a0; --bad:#ff5d6c; --wait:#ffc857; }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main{ max-width:680px; margin:0 auto; padding:calc(18px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+  h1{ margin:0 0 4px; font-size:22px; letter-spacing:.04em; color:var(--acc); }
+  h2{ margin:0; font-size:15px; letter-spacing:.03em; }
+  p{ margin:8px 0; }
+  .sub{ color:var(--mut); margin-bottom:16px; }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .head{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; }
+  .hint{ color:var(--mut); font-size:13px; }
+  dl{ margin:8px 0 0; display:grid; grid-template-columns:auto 1fr; gap:4px 12px; font-size:13.5px; }
+  dt{ color:var(--mut); }
+  dd{ margin:0; word-break:break-word; }
+  .actions{ display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  button, input{ font:inherit; color:var(--txt); }
+  button{ min-height:44px; padding:0 16px; border-radius:10px; border:1px solid var(--line); background:#0f1a2c; cursor:pointer; }
+  button.primary{ background:linear-gradient(180deg,#0e3550,#0a2438); border-color:var(--acc); }
+  button:disabled{ opacity:.4; cursor:not-allowed; }
+  input{ width:100%; min-height:44px; padding:0 12px; border-radius:10px; border:1px solid var(--line); background:#070d18; }
+  label{ display:block; margin:10px 0 4px; font-size:13px; color:var(--mut); }
+  .badge{ display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; border:1px solid var(--line); white-space:nowrap; }
+  .badge.idle{ color:var(--mut); }
+  .badge.wait{ color:var(--wait); border-color:var(--wait); }
+  .badge.ok{ color:var(--ok); border-color:var(--ok); }
+  .badge.bad{ color:var(--bad); border-color:var(--bad); }
+  #veredito{ margin-top:10px; white-space:normal; }
+  #b2holder{ margin-top:10px; min-height:44px; }
+  pre{ margin:8px 0 0; padding:10px; background:#070d18; border:1px solid var(--line); border-radius:10px; font-size:12px; white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
+  ol{ margin:6px 0 0; padding-left:20px; color:var(--mut); font-size:13.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TESTE DE LOGIN</h1>
+  <p class="sub">Página isolada da Jarvis. Ela não lê nem grava notas, lembretes ou configurações e não toca nas regras do banco. Só verifica se o login Google funciona neste aparelho e se o e-mail chega certo ao Firebase.</p>
+
+  <section class="card">
+    <h2>E-mail que a regra vai exigir</h2>
+    <label for="emailEsperado">Digite o e-mail Google do Wesley</label>
+    <input id="emailEsperado" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="nome@gmail.com">
+    <p class="hint">Usado só para sugerir a conta no login e para comparar com o e-mail do token. Não é salvo em lugar nenhum.</p>
+  </section>
+
+  <section class="card">
+    <h2>Este aparelho</h2>
+    <dl id="env"></dl>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Sessão</h2><span id="sessaoBadge" class="badge idle">Verificando</span></div>
+    <div id="sessao" class="hint">Verificando a sessão…</div>
+    <div class="actions">
+      <button id="btnSair" type="button">Sair</button>
+      <button id="btnReload" type="button">Recarregar página</button>
+    </div>
+    <ol>
+      <li>Antes de cada método, toque em Sair.</li>
+      <li>Depois de entrar, toque em Recarregar e veja se a sessão volta sozinha.</li>
+      <li>Feche e reabra o app (ou a aba) e confira de novo.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Método A · Popup do Firebase</h2><span id="badgeA" class="badge idle">Não testado</span></div>
+    <p class="hint">Login Google padrão do Firebase. É o método mais simples, mas pode falhar no iPhone com o app na tela inicial.</p>
+    <div class="actions"><button id="btnA" class="primary" type="button">Entrar com popup do Firebase</button></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Método B · Login Google da Jarvis</h2><span id="badgeB" class="badge idle">Não testado</span></div>
+    <p class="hint">Reaproveita o Client ID do Google que a Jarvis já usa e entrega o resultado ao Firebase com signInWithCredential. Pede só os escopos openid, e-mail e perfil.</p>
+    <label for="clientId">Client ID do Google (OAuth)</label>
+    <input id="clientId" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxxxxxx.apps.googleusercontent.com">
+    <p id="clientHint" class="hint"></p>
+    <div class="actions"><button id="btnB1" class="primary" type="button">B1 · Token do Google (como a Jarvis faz hoje)</button></div>
+    <p class="hint">B2 · Botão oficial do Google (token de identidade):</p>
+    <div id="b2holder"></div>
+    <div class="head" style="margin-top:6px"><span class="hint">Resultado do B2</span><span id="badgeB2" class="badge idle">Não testado</span></div>
+  </section>
+
+  <section class="card">
+    <h2>O que a regra do Firestore veria</h2>
+    <dl id="claims"></dl>
+    <div id="veredito" class="badge idle">Sem sessão</div>
+  </section>
+
+  <section class="card">
+    <h2>Relatório</h2>
+    <p class="hint">Nunca inclui tokens. Depois dos testes, copie e cole na conversa.</p>
+    <pre id="log"></pre>
+    <div class="actions"><button id="btnCopy" type="button">Copiar relatório</button><span id="copyMsg" class="hint"></span></div>
+  </section>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+(function(){
+  "use strict";
+
+  var FIREBASE_CONFIG = {
+    apiKey: "AIzaSyAHjLrtOhOlpAGuLusMJEiq_dgEXLYu0hc",
+    authDomain: "jarvis-5450d.firebaseapp.com",
+    projectId: "jarvis-5450d",
+    storageBucket: "jarvis-5450d.firebasestorage.app",
+    messagingSenderId: "862614255378",
+    appId: "1:862614255378:web:aab0d87cf9e7d17fd225cb"
+  };
+  // Só LÊ a chave que a Jarvis já guarda (Client ID não é segredo). Nunca grava no localStorage.
+  var CLIENT_KEY = "google_oauth_client_id";
+
+  var logLines = [];
+  var envLines = [];
+  var lastClaims = null;
+  var results = { A: "não testado", B1: "não testado", B2: "não testado" };
+
+  function $(id){ return document.getElementById(id); }
+  function expectedEmail(){ return ($("emailEsperado").value || "").trim().toLowerCase(); }
+  function log(msg){
+    var t = new Date().toLocaleTimeString("pt-BR");
+    logLines.push("[" + t + "] " + msg);
+    $("log").textContent = logLines.join("\n");
+    $("log").scrollTop = $("log").scrollHeight;
+  }
+  function setBadge(id, state, text){
+    var el = $(id);
+    el.className = "badge " + state;
+    el.textContent = text;
+  }
+  function addRow(dl, label, value){
+    var dt = document.createElement("dt");
+    var dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = value;
+    dl.appendChild(dt);
+    dl.appendChild(dd);
+  }
+  function errText(e){
+    return ((e && (e.code || e.name || e.type)) || "erro") + (e && e.message ? " — " + e.message : "");
+  }
+
+  /* ---------- Ambiente ---------- */
+  function fillEnv(){
+    var dl = $("env");
+    dl.textContent = "";
+    var standalone = (window.navigator.standalone === true) ||
+      (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+    var ls = "indisponível";
+    try{ localStorage.setItem("__t", "1"); localStorage.removeItem("__t"); ls = "ok"; }catch(e){}
+    var rows = [
+      ["Modo", standalone ? "App na tela inicial" : "Navegador"],
+      ["Endereço", location.origin + location.pathname],
+      ["Cookies", navigator.cookieEnabled ? "ligados" : "desligados"],
+      ["Armazenamento local", ls],
+      ["IndexedDB", window.indexedDB ? "ok" : "indisponível"],
+      ["Internet", navigator.onLine ? "conectado" : "sem conexão"],
+      ["Navegador", (navigator.userAgent || "").slice(0, 110)]
+    ];
+    envLines = [];
+    rows.forEach(function(r){ addRow(dl, r[0], r[1]); envLines.push(r[0] + ": " + r[1]); });
+  }
+
+  /* ---------- Firebase Auth ---------- */
+  var auth = null;
+  if(window.firebase && firebase.auth){
+    try{
+      firebase.initializeApp(FIREBASE_CONFIG);
+      auth = firebase.auth();
+      auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function(e){
+        log("Persistência local indisponível: " + errText(e));
+      });
+    }catch(e){ log("Falha ao iniciar o Firebase Auth: " + errText(e)); auth = null; }
+  } else {
+    log("O SDK do Firebase não carregou (sem internet ou bloqueado).");
+  }
+
+  // Compara o e-mail do token com o que foi digitado no campo (recalcula ao digitar).
+  function renderVerdict(){
+    if(!lastClaims){ setBadge("veredito", "idle", "Sem sessão"); return; }
+    var want = expectedEmail();
+    if(!want){ setBadge("veredito", "wait", "Digite o e-mail no campo do topo para comparar."); return; }
+    var got = String(lastClaims.email || "").toLowerCase();
+    if(lastClaims.verified && got === want){
+      setBadge("veredito", "ok", "A regra deixaria entrar: e-mail confere e está verificado.");
+    } else if(got !== want){
+      setBadge("veredito", "bad", "A regra NÃO deixaria entrar: o e-mail do token é diferente do digitado.");
+    } else {
+      setBadge("veredito", "bad", "A regra NÃO deixaria entrar: e-mail não verificado.");
+    }
+  }
+
+  function showSession(user){
+    var claims = $("claims");
+    claims.textContent = "";
+    lastClaims = null;
+    if(!user){
+      setBadge("sessaoBadge", "idle", "Desconectado");
+      $("sessao").textContent = "Nenhuma sessão neste aparelho.";
+      renderVerdict();
+      return;
+    }
+    setBadge("sessaoBadge", "ok", "Conectado");
+    $("sessao").textContent = "Conectado como " + (user.email || "(sem e-mail)");
+    user.getIdTokenResult(true).then(function(r){
+      var c = r.claims || {};
+      var email = c.email || "(ausente no token)";
+      var verified = c.email_verified === true;
+      var provider = (c.firebase && c.firebase.sign_in_provider) || "?";
+      var uid = (c.user_id || user.uid || "").slice(0, 6) + "…";
+      addRow(claims, "E-mail no token", email);
+      addRow(claims, "E-mail verificado", verified ? "sim" : "não");
+      addRow(claims, "Provedor", provider);
+      addRow(claims, "UID (início)", uid);
+      lastClaims = { email: email, verified: verified, provider: provider };
+      renderVerdict();
+      log("Token: e-mail=" + email + ", verificado=" + verified + ", provedor=" + provider);
+    }).catch(function(e){ log("Não consegui ler o token: " + errText(e)); });
+  }
+  $("emailEsperado").addEventListener("input", renderVerdict);
+
+  var firstAuthEvent = true;
+  if(auth){
+    auth.onAuthStateChanged(function(user){
+      if(firstAuthEvent){
+        firstAuthEvent = false;
+        log("Ao abrir a página: " + (user ? "sessão restaurada (" + (user.email || "sem e-mail") + ")" : "nenhuma sessão"));
+      }
+      showSession(user);
+    });
+  } else {
+    setBadge("sessaoBadge", "bad", "Sem Firebase");
+    $("sessao").textContent = "O Firebase Auth não está disponível.";
+    ["btnA", "btnB1", "btnSair"].forEach(function(id){ $(id).disabled = true; });
+  }
+
+  function succeeded(tag, badgeId, res){
+    var mail = res && res.user ? res.user.email : "?";
+    results[tag] = "funcionou";
+    setBadge(badgeId, "ok", "Funcionou");
+    log(tag + ": OK (" + mail + ")");
+  }
+  function failed(tag, badgeId, e){
+    var code = (e && (e.code || e.type || e.name)) || "erro";
+    results[tag] = "falhou: " + code;
+    setBadge(badgeId, "bad", "Falhou: " + code);
+    log(tag + ": FALHOU — " + errText(e));
+  }
+
+  /* ---------- Método A ---------- */
+  $("btnA").addEventListener("click", function(){
+    if(!auth) return;
+    setBadge("badgeA", "wait", "Abrindo popup…");
+    log("A: signInWithPopup iniciado");
+    var provider = new firebase.auth.GoogleAuthProvider();
+    var want = expectedEmail();
+    if(want){ provider.setCustomParameters({ login_hint: want }); }
+    auth.signInWithPopup(provider)
+      .then(function(res){ succeeded("A", "badgeA", res); })
+      .catch(function(e){ failed("A", "badgeA", e); });
+  });
+
+  /* ---------- Método B ---------- */
+  function getClientId(){ return ($("clientId").value || "").trim(); }
+  var savedId = "";
+  try{ savedId = (localStorage.getItem(CLIENT_KEY) || "").trim(); }catch(e){}
+  if(savedId){
+    $("clientId").value = savedId;
+    $("clientHint").textContent = "Preenchido com o Client ID que a Jarvis já guarda neste navegador.";
+  } else {
+    $("clientHint").textContent = "Não achei o Client ID salvo aqui. Cole o mesmo que está nas configurações da Jarvis (Google).";
+  }
+
+  function gisReady(){ return !!(window.google && google.accounts && google.accounts.oauth2); }
+
+  $("btnB1").addEventListener("click", function(){
+    if(!auth) return;
+    var cid = getClientId();
+    if(!cid){ setBadge("badgeB", "bad", "Informe o Client ID"); return; }
+    if(!gisReady()){ setBadge("badgeB", "bad", "Google ainda carregando"); log("B1: biblioteca do Google ainda não carregou, tente de novo"); return; }
+    setBadge("badgeB", "wait", "Aguardando o Google…");
+    log("B1: pedindo token (openid email profile)");
+    try{
+      var client = google.accounts.oauth2.initTokenClient({
+        client_id: cid,
+        scope: "openid email profile",
+        callback: function(resp){
+          if(!resp || resp.error || !resp.access_token){
+            failed("B1", "badgeB", { code: (resp && resp.error) || "sem_token", message: resp && resp.error_description });
+            return;
+          }
+          log("B1: token recebido, entregando ao Firebase");
+          var cred = firebase.auth.GoogleAuthProvider.credential(null, resp.access_token);
+          auth.signInWithCredential(cred)
+            .then(function(res){ succeeded("B1", "badgeB", res); })
+            .catch(function(e){ failed("B1", "badgeB", e); });
+        },
+        error_callback: function(err){ failed("B1", "badgeB", err || { code: "popup_fechado" }); }
+      });
+      var want = expectedEmail();
+      client.requestAccessToken(want ? { hint: want } : {});
+    }catch(e){ failed("B1", "badgeB", e); }
+  });
+
+  var b2Timer = null;
+  function setupB2(){
+    var holder = $("b2holder");
+    holder.textContent = "";
+    var cid = getClientId();
+    if(!auth || !cid || !(window.google && google.accounts && google.accounts.id)) return;
+    try{
+      google.accounts.id.initialize({
+        client_id: cid,
+        ux_mode: "popup",
+        callback: function(resp){
+          if(!resp || !resp.credential){ failed("B2", "badgeB2", { code: "sem_credencial" }); return; }
+          log("B2: token de identidade recebido, entregando ao Firebase");
+          var cred = firebase.auth.GoogleAuthProvider.credential(resp.credential);
+          auth.signInWithCredential(cred)
+            .then(function(res){ succeeded("B2", "badgeB2", res); })
+            .catch(function(e){ failed("B2", "badgeB2", e); });
+        }
+      });
+      google.accounts.id.renderButton(holder, { theme: "filled_black", size: "large", text: "signin_with", locale: "pt-BR" });
+    }catch(e){ log("B2: não consegui montar o botão — " + errText(e)); }
+  }
+  $("clientId").addEventListener("input", function(){
+    clearTimeout(b2Timer);
+    b2Timer = setTimeout(setupB2, 400);
+  });
+  // O script do Google carrega depois; tenta montar o B2 por até ~10s.
+  var tries = 0;
+  var b2Poll = setInterval(function(){
+    tries++;
+    if(window.google && google.accounts && google.accounts.id){ clearInterval(b2Poll); setupB2(); }
+    else if(tries > 40){ clearInterval(b2Poll); log("O script do Google não carregou (sem internet ou bloqueado)."); }
+  }, 250);
+
+  /* ---------- Botões gerais ---------- */
+  $("btnSair").addEventListener("click", function(){
+    if(!auth) return;
+    auth.signOut().then(function(){ log("Sessão encerrada"); }).catch(function(e){ log("Falha ao sair: " + errText(e)); });
+  });
+  $("btnReload").addEventListener("click", function(){ location.reload(); });
+
+  function buildReport(){
+    var out = [];
+    out.push("RELATÓRIO DE TESTE DE LOGIN — Jarvis");
+    out.push("Data: " + new Date().toLocaleString("pt-BR"));
+    out.push("");
+    out.push("AMBIENTE");
+    envLines.forEach(function(l){ out.push(l); });
+    out.push("");
+    out.push("RESULTADOS");
+    out.push("Método A (popup do Firebase): " + results.A);
+    out.push("Método B1 (token do Google): " + results.B1);
+    out.push("Método B2 (botão do Google): " + results.B2);
+    if(lastClaims){
+      out.push("");
+      out.push("ÚLTIMO TOKEN");
+      out.push("E-mail verificado: " + (lastClaims.verified ? "sim" : "não") + " | provedor: " + lastClaims.provider + " | e-mail confere com o digitado: " + (String(lastClaims.email || "").toLowerCase() === expectedEmail() ? "sim" : "não"));
+    }
+    out.push("");
+    out.push("REGISTRO");
+    out.push(logLines.join("\n"));
+    return out.join("\n");
+  }
+  $("btnCopy").addEventListener("click", function(){
+    var text = buildReport();
+    var done = function(){ $("copyMsg").textContent = "Copiado."; };
+    var fallback = function(){
+      var r = document.createRange();
+      r.selectNodeContents($("log"));
+      var s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      $("copyMsg").textContent = "Não consegui copiar sozinho. Copie o texto selecionado no registro.";
+    };
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else { fallback(); }
+  });
+
+  fillEnv();
+  log("Página pronta.");
+})();
+</script>
+</body>
+</html>
