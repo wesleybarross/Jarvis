@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v2.0 · REBUILD</div>
+    <div class="boot-version">v2.1 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -103,7 +103,7 @@
       <div class="brain-top">
         <div>
           <div class="brain-title">☀️ BRIEFING</div>
-          <div class="brain-sub">falado por partes, com os cartões acompanhando — diga "bom dia" ou "resumo do dia"</div>
+          <div class="brain-sub">falado por partes, com os cartões acompanhando — ela fala sozinha ao abrir; diga "bom dia", "boa tarde" ou "resumo do dia"</div>
         </div>
         <div class="brain-right">
           <span id="briefing-status" class="brain-count"></span>
@@ -359,6 +359,9 @@
       </div>
       <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:8px">
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="auto-speak-open-input" type="checkbox" style="width:auto"> Falar ao abrir
+        </label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
           <input id="auto-mail-input" type="checkbox" style="width:auto"> Avisar e-mails importantes
         </label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
@@ -368,7 +371,7 @@
           <input id="auto-news-input" type="checkbox" style="width:auto"> Avisar manchete nova
         </label>
       </div>
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada: briefing da manhã automático no horário escolhido (uma vez por dia), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias.</div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">"Falar ao abrir" (ligado): ao desbloquear, ela cumprimenta conforme o horário e dá o resumo sozinha, sem apertar nada — briefing completo na primeira abertura do dia e resumo curto nas seguintes; se o áudio estiver bloqueado (desbloqueio pelo rosto), o resumo fica na tela e ela fala no primeiro toque. Com ela aberta e desbloqueada: briefing automático no horário escolhido (uma vez por dia, sem duplicar o da abertura), aviso de reunião começando em 15 minutos e de e-mail importante novo, incluindo conta e vencimento. Avisos de agenda e e-mail precisam da conta Google conectada. Mover uma tarefa para Executando põe o agente para trabalhar nela e salva o resultado no quadro. "Avisar manchete nova" vem desligado: ligado, ela avisa falando quando uma manchete nova virar a principal das notícias.</div>
       <label>Cérebro ativo — ela pensando sozinha</label>
       <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
@@ -415,6 +418,6 @@
     </div>
   </div>
 
-<script src="app.js?v=2.0"></script>
+<script src="app.js?v=2.1"></script>
 </body>
 </html>

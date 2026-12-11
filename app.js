@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "2.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "2.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -495,6 +495,7 @@
   const AUTO_MAIL_KEY = "jarvis_auto_mail";
   const AUTO_MEETING_KEY = "jarvis_auto_meeting";
   const AUTO_BRIEFING_DAY_KEY = "jarvis_auto_briefing_day";
+  const AUTO_SPEAK_OPEN_KEY = "jarvis_speak_on_open";
   const AUTO_MAIL_SEEN_KEY = "jarvis_auto_mail_seen";
   const AUTO_MAIL_BASELINE_KEY = "jarvis_auto_mail_baseline";
   const AUTO_MEETING_SEEN_KEY = "jarvis_auto_meeting_seen";
@@ -505,11 +506,31 @@
   let lastMailCheck = 0;
   let lastMeetingCheck = 0;
   let autoToastTimer = null;
+  let pendingOpenSpeech = null; // fala de abertura aguardando o 1º toque (áudio bloqueado sem interação)
+  // Interação real libera o áudio do navegador. Desbloqueio pelo rosto
+  // NÃO é toque: sem interação nesta sessão, a fala de abertura espera
+  // na tela (cartões) e sai no primeiro toque/tecla, uma única vez.
+  ["pointerdown", "keydown"].forEach(function(ev){
+    document.addEventListener(ev, function(){
+      userInteracted = true;
+      flushPendingOpenSpeech();
+      processAnnounceQueue();
+    }, { passive: true });
+  });
+  function flushPendingOpenSpeech(){
+    if(!pendingOpenSpeech || !userInteracted || lockVisible || !appInitialized || busy) return; // próximo toque tenta de novo
+    const fn = pendingOpenSpeech;
+    pendingOpenSpeech = null;
+    fn(); // saudação de abertura tem prioridade; avisos esperam o busy
+  }
   let agentRunQueue = []; // tarefas executando aguardando um agente livre
 
   function getAutoEnabled(){ try{ return localStorage.getItem(AUTO_ENABLED_KEY) !== "0"; }catch(e){ return true; } }
   function getAutoMail(){ try{ return localStorage.getItem(AUTO_MAIL_KEY) !== "0"; }catch(e){ return true; } }
   function getAutoMeeting(){ try{ return localStorage.getItem(AUTO_MEETING_KEY) !== "0"; }catch(e){ return true; } }
+  // Falar ao abrir (padrão ligado): ao desbloquear, ela cumprimenta e dá
+  // o resumo sozinha, sem ele apertar botão nenhum.
+  function getSpeakOnOpen(){ try{ return localStorage.getItem(AUTO_SPEAK_OPEN_KEY) !== "0"; }catch(e){ return true; } }
   function getAutoBriefingTime(){
     try{
       const v = localStorage.getItem(AUTO_BRIEFING_TIME_KEY) || "";
@@ -575,15 +596,8 @@
   }
 
   function startAutonomy(){
-    // initApp só é chamado pelo toque de ativação ou pelo desbloqueio,
-    // então já houve interação nesta sessão e o áudio está liberado.
-    userInteracted = true;
-    ["pointerdown", "keydown"].forEach(function(ev){
-      document.addEventListener(ev, function(){
-        userInteracted = true;
-        processAnnounceQueue();
-      }, { passive: true });
-    });
+    // Interação real é registrada pelo listener global (toque/tecla).
+    // Desbloqueio pelo rosto não conta como toque para o áudio.
     document.addEventListener("visibilitychange", function(){
       if(!document.hidden) autonomyTick(); // voltou para a aba: retoma a vigia
     });
@@ -594,6 +608,7 @@
   }
   function autonomyTick(){
     if(!appInitialized || lockVisible || document.hidden) return;
+    updateBriefingButton(); // saudação do botão acompanha a virada do horário
     processAnnounceQueue();
     // Notícias em tempo real: atualiza a cada ~10 min com ela aberta e
     // desbloqueada (independente do "Agir sozinha"; o aviso falado de
@@ -630,7 +645,7 @@
     // fontes (clima/agenda/e-mails/notícias) — não precisa da chave do
     // Gemini para acontecer.
     try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey(now)); }catch(e){}
-    processCommand("Bom dia"); // mesmo briefing manual: nunca inventa dados
+    processCommand(briefingGreeting(new Date())); // mesmo briefing manual: nunca inventa dados
   }
 
   // Reunião começando em até 15 minutos: avisa uma vez por evento.
@@ -1736,10 +1751,11 @@
     let hasKey = false;
     try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
     const google = googleConnected();
-    const hour = new Date().getHours();
-    // Briefing em partes conforme o horário (local, funciona sem chave)
-    if(hour >= 5 && hour < 12) list.push({ label: "Bom dia", cmd: "Bom dia" });
-    else list.push({ label: "Resumo do dia", cmd: "Resumo do dia" });
+    // Briefing em partes com a saudação natural do horário (local,
+    // funciona sem chave): "Bom dia" de manhã, "Boa tarde"/"Boa noite"
+    // depois — nada de pedir "bom dia" à tarde.
+    const greeting = briefingGreeting(new Date());
+    list.push({ label: greeting, cmd: greeting });
     // Comandos locais: funcionam mesmo sem chave
     list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
     list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
@@ -1894,8 +1910,7 @@
     appInitialized = true;
     initApp();
     getAudioContext(); // libera o áudio do navegador já no toque de ativação
-    setBusy(true);
-    speak('Sistemas online. Estou ouvindo, ' + CONFIG.address + '.');
+    speakOnOpen(); // ela no comando desde a abertura: cumprimenta e resume sozinha
   });
 
   /* ===================== INICIALIZAÇÃO DO APP ===================== */
@@ -1930,10 +1945,12 @@
 
     document.getElementById("orb-btn").addEventListener("click", armCommand);
     document.getElementById("mic-btn").addEventListener("click", armCommand);
-    document.getElementById("briefing-btn").addEventListener("click", function(){ processCommand("Bom dia"); });
+    document.getElementById("briefing-btn").addEventListener("click", function(){ processCommand(briefingGreeting(new Date())); });
+    updateBriefingButton();
     const briefingCloseBtn = document.getElementById("briefing-close-btn");
     if(briefingCloseBtn) briefingCloseBtn.addEventListener("click", closeBriefingPanel);
     document.getElementById("stop-btn").addEventListener("click", function(){
+      pendingOpenSpeech = null; // interromper também cancela a fala de abertura esperando toque
       cancelBriefing(); // para o avanço das partes/cartões do briefing na hora
       try{ speechSynthesis.cancel(); }catch(e){}
       stopCloudAudio();
@@ -2096,6 +2113,11 @@
     document.getElementById("auto-briefing-time-input").addEventListener("change", function(){
       if(!/^\d{2}:\d{2}$/.test(this.value)) return;
       try{ localStorage.setItem(AUTO_BRIEFING_TIME_KEY, this.value); }catch(e){}
+      cloudSaveSettings();
+    });
+    document.getElementById("auto-speak-open-input").addEventListener("change", function(){
+      try{ localStorage.setItem(AUTO_SPEAK_OPEN_KEY, this.checked ? "1" : "0"); }catch(e){}
+      if(!this.checked) pendingOpenSpeech = null;
       cloudSaveSettings();
     });
     document.getElementById("auto-mail-input").addEventListener("change", function(){
@@ -3263,10 +3285,9 @@
         document.getElementById("app").style.display = "block";
         appInitialized = true;
         initApp();
-        getAudioContext(); // o toque/código de desbloqueio libera o áudio
-        setBusy(true);
-        speak("Bem-vindo de volta, " + CONFIG.address + ".");
+        getAudioContext(); // toque/código libera o áudio; pelo rosto, pode seguir bloqueado
       }
+      speakOnOpen(); // sem apertar nada: saudação + resumo (completo 1x/dia, curto depois)
     }, 900);
   }
   // Bloqueio manual (botão na barra superior e "Testar agora" nas
@@ -3417,6 +3438,7 @@
       lockFaceMigration: (function(){ try{ return localStorage.getItem(LOCK_FACE_MIGRATION_KEY) === "1"; }catch(e){ return false; } })(),
       autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
       autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
+      autoSpeakOpen: getSpeakOnOpen(),
       brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(),
       homeAddress: getHomeAddress(), workAddress: getWorkAddress()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
@@ -3487,6 +3509,10 @@
     }
     if(typeof s.autoNews === "boolean"){
       try{ localStorage.setItem(AUTO_NEWS_KEY, s.autoNews ? "1" : "0"); }catch(e){}
+    }
+    if(typeof s.autoSpeakOpen === "boolean"){
+      try{ localStorage.setItem(AUTO_SPEAK_OPEN_KEY, s.autoSpeakOpen ? "1" : "0"); }catch(e){}
+      if(!s.autoSpeakOpen) pendingOpenSpeech = null;
     }
     if(typeof s.brainEnabled === "boolean"){
       try{ localStorage.setItem(BRAIN_ENABLED_KEY, s.brainEnabled ? "1" : "0"); }catch(e){}
@@ -3612,6 +3638,8 @@
     if(autoMeetingI) autoMeetingI.checked = getAutoMeeting();
     const autoNewsI = document.getElementById("auto-news-input");
     if(autoNewsI) autoNewsI.checked = getAutoNews();
+    const autoSpeakOpenI = document.getElementById("auto-speak-open-input");
+    if(autoSpeakOpenI) autoSpeakOpenI.checked = getSpeakOnOpen();
     const brainEnabledI = document.getElementById("brain-enabled-input");
     if(brainEnabledI) brainEnabledI.checked = getBrainEnabled();
     const brainIntervalSel = document.getElementById("brain-interval-select");
@@ -4247,6 +4275,21 @@
     if(h >= 12 && h < 18) return "Boa tarde";
     return "Boa noite";
   }
+  function greetingIcon(now){
+    const h = now.getHours();
+    if(h >= 5 && h < 12) return "☀️";
+    if(h >= 12 && h < 18) return "🌤️";
+    return "🌙";
+  }
+  // O botão do meio continua no mesmo lugar, mas com a saudação natural
+  // do horário — "Bom dia" só de manhã.
+  function updateBriefingButton(){
+    const btn = document.getElementById("briefing-btn");
+    if(!btn) return;
+    const now = new Date();
+    const label = greetingIcon(now) + " " + briefingGreeting(now);
+    if(btn.textContent !== label) btn.textContent = label;
+  }
   function mailAttentionReason(info, isBill){
     const hay = normalize(info.subject + " " + (info.snippet || ""));
     if(isBill || /boleto|fatura|vencimento|cobranca|pagamento|vencid/.test(hay)) return "conta ou vencimento";
@@ -4281,7 +4324,7 @@
     const parts = [];
     const dateStr = now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
     parts.push({
-      id: "abertura", title: "Briefing", icon: "☀️",
+      id: "abertura", title: "Briefing", icon: greetingIcon(now),
       speech: briefingGreeting(now) + ", " + CONFIG.address + ". Hoje é " + dateStr + ".",
       lines: [dateStr.charAt(0).toUpperCase() + dateStr.slice(1),
         "Agora são " + now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })]
@@ -4455,7 +4498,7 @@
 
     const h = now.getHours();
     parts.push({
-      id: "fechamento", title: "Fechamento", icon: "☀️",
+      id: "fechamento", title: "Fechamento", icon: greetingIcon(now),
       speech: (h >= 5 && h < 12 ? "Tenha um excelente dia, " : h < 18 ? "Tenha uma excelente tarde, " : "Tenha uma boa noite, ")
         + CONFIG.address + ". Estou por aqui para o que precisar.",
       lines: []
@@ -4505,6 +4548,7 @@
     setBriefingStatus("interrompido");
   }
   function closeBriefingPanel(){
+    pendingOpenSpeech = null;
     const panel = document.getElementById("briefing-panel");
     if(briefingActive){
       cancelBriefing();
@@ -4517,14 +4561,15 @@
     if(panel) panel.style.display = "none";
   }
 
-  function startBriefing(text){
+  function startBriefing(text, keepAnnounceQueue){
     const runId = ++briefingRunId;
     briefingActive = true;
-    // Um briefing novo substitui qualquer fala em andamento.
+    // Um briefing novo substitui qualquer fala em andamento. Na abertura,
+    // avisos que esperaram atrás da trava não são descartados: saem depois.
     try{ speechSynthesis.cancel(); }catch(e){}
     stopCloudAudio();
     stopGeminiAudio();
-    clearAnnounceQueue();
+    if(!keepAnnounceQueue) clearAnnounceQueue();
     setBusy(true);
     setState("thinking");
     document.getElementById("resp-line").textContent = "Preparando seu briefing, " + CONFIG.address + "…";
@@ -4570,6 +4615,115 @@
     });
   }
 
+  // Resumo curto das aberturas seguintes do dia: saudação natural + o
+  // essencial do momento, só com dado real (clima/agenda/e-mails/agentes).
+  function buildOpenSummary(){
+    const now = new Date();
+    const bits = [briefingGreeting(now) + ", " + CONFIG.address + "."];
+    const lines = [];
+    if(weatherData){
+      bits.push("São Paulo, " + weatherData.temp + " graus, " + weatherData.desc + ".");
+      lines.push(weatherData.temp + "°C · " + weatherData.desc + " em São Paulo");
+    }
+    const gFresh = googleData && (Date.now() - googleData.at < 15 * 60000);
+    if(googleConnected() && gFresh){
+      if(googleData.events){
+        const future = googleData.events.filter(function(e){ return !e.allDay && e.ts > now.getTime(); });
+        if(future.length){
+          bits.push("Sua agenda está livre até às " + future[0].time + ", quando você tem " + future[0].title + ".");
+          lines.push("Livre até " + future[0].time + " · " + future[0].title);
+        } else if(!googleData.events.length){
+          bits.push("Sua agenda de hoje está livre.");
+          lines.push("Agenda livre hoje");
+        } else {
+          bits.push("Sem compromissos restantes na agenda de hoje.");
+          lines.push("Sem compromissos restantes hoje");
+        }
+      }
+      if(googleData.unreadTotal !== null && googleData.unreadTotal !== undefined){
+        const billKeys = {};
+        googleData.bills.forEach(function(b){ billKeys[normalize(b.subject + "|" + b.from)] = true; });
+        let attention = 0;
+        googleData.unread.forEach(function(m){
+          if(mailAttentionReason(m, !!billKeys[normalize(m.subject + "|" + m.from)])) attention++;
+        });
+        if(attention){
+          bits.push("Você tem " + attention + (attention === 1 ? " e-mail que precisa" : " e-mails que precisam") + " de atenção.");
+          lines.push(attention + (attention === 1 ? " e-mail pede" : " e-mails pedem") + " atenção");
+        } else if(googleData.unreadTotal === 0){
+          bits.push("Caixa de entrada em dia.");
+          lines.push("Caixa de entrada em dia");
+        }
+      }
+    }
+    const exec = tasksByStatus("executando"), fila = tasksByStatus("fila");
+    if(exec.length){
+      bits.push("O agente " + agentLabel(exec[0].agent) + " está trabalhando em " + exec[0].title + ".");
+      lines.push("Executando: " + exec[0].title + " (" + agentLabel(exec[0].agent) + ")");
+    } else if(fila.length){
+      bits.push("Há " + fila.length + (fila.length === 1 ? " tarefa" : " tarefas") + " na fila dos agentes.");
+      lines.push(fila.length + (fila.length === 1 ? " tarefa" : " tarefas") + " na fila dos agentes");
+    }
+    if(bits.length === 1) bits.push("Estou por aqui para o que precisar.");
+    if(!lines.length) lines.push("Estou por aqui para o que precisar");
+    return { speech: bits.join(" "), lines: lines };
+  }
+
+  // Ela no comando desde a abertura: ao desbloquear (rosto, botão ou PIN)
+  // ou ativar, cumprimenta e resume sozinha, sem apertar nada. Briefing
+  // completo em partes na primeira abertura do dia — mesma marca do
+  // briefing automático, para não duplicar — e resumo curto nas seguintes.
+  // Sem toque nesta sessão (desbloqueio pelo rosto), o navegador pode
+  // bloquear o áudio: o resumo fica na tela e a fala sai no 1º toque.
+  function speakOnOpen(){
+    updateBriefingButton();
+    if(!getSpeakOnOpen() || briefingActive || pendingOpenSpeech || busy) return;
+    const greeting = briefingGreeting(new Date());
+    let full = false;
+    try{ full = localStorage.getItem(AUTO_BRIEFING_DAY_KEY) !== todayKey(); }catch(e){ full = true; }
+    if(full){
+      try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
+      if(userInteracted){ startBriefing(greeting, true); return; }
+      renderBriefingPanel([{
+        id: "abertura", title: "Briefing", icon: greetingIcon(new Date()),
+        speech: "", lines: [greeting + ", " + CONFIG.address + ".", "Toque na tela para ouvir o briefing."]
+      }]);
+      setBriefingStatus("aguardando toque");
+      showAutoToast(greeting + ", " + CONFIG.address + ". Toque na tela para ouvir o briefing.");
+      pendingOpenSpeech = function(){ startBriefing(greeting, true); };
+      return;
+    }
+    setBusy(true); // segura avisos/cérebro enquanto reúne o essencial
+    setState("thinking");
+    const jobs = [refreshWeather()];
+    if(googleConnected()) jobs.push(fetchGoogleBriefing());
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){}); })).then(function(){
+      const summary = buildOpenSummary();
+      renderBriefingPanel([{
+        id: "abertura", title: "Resumo", icon: greetingIcon(new Date()),
+        speech: summary.speech, lines: summary.lines
+      }]);
+      const speakSummary = function(){
+        setBusy(true);
+        setState("speaking");
+        setBriefingStatus("ao abrir");
+        highlightBriefingCard("abertura");
+        speak(summary.speech, function(){
+          markBriefingCardDone("abertura");
+          setBriefingStatus("concluído");
+          setBusy(false); // libera avisos esperando
+        });
+      };
+      if(userInteracted){ speakSummary(); }
+      else {
+        setBusy(false); // não trava a tela esperando áudio
+        setBriefingStatus("aguardando toque");
+        showAutoToast(summary.speech + " Toque na tela para ouvir.");
+        pendingOpenSpeech = speakSummary;
+      }
+    });
+  }
+
   function processCommand(text){
     document.getElementById("said-line").textContent = '"' + text + '"';
     document.getElementById("resp-line").textContent = "";
@@ -4578,6 +4732,8 @@
     // (detectado aqui; consumido em buildSystemPrompt, só nesta chamada)
     const normCmd = normalize(text);
     briefingMode = normCmd.indexOf("bom dia") !== -1
+      || normCmd.indexOf("boa tarde") !== -1
+      || normCmd.indexOf("boa noite") !== -1
       || normCmd.indexOf("resumo do dia") !== -1
       || normCmd.indexOf("resumo da manha") !== -1
       || normCmd.indexOf("briefing") !== -1
