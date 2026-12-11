@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.7"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.8"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1885,6 +1885,7 @@
         boot.style.display = "none";
         // Com a tela de desbloqueio ativada (e ainda não desbloqueada nesta
         // aba), ela aparece antes da ativação; desligada, o fluxo é o de sempre.
+        migrateLockStyleToFace(); // v1.8: Clássico -> Corredor, uma vez só
         if(shouldShowLock()){ showLockScreen(); }
         else { document.getElementById("activation-screen").style.display = "flex"; }
       }, 700);
@@ -2050,7 +2051,10 @@
     });
     document.getElementById("lock-style-select").addEventListener("change", function(){
       if(LOCK_STYLES.indexOf(this.value) === -1) return;
-      try{ localStorage.setItem(LOCK_STYLE_KEY, this.value); }catch(e){}
+      try{
+        localStorage.setItem(LOCK_STYLE_KEY, this.value);
+        localStorage.setItem(LOCK_FACE_MIGRATION_KEY, "1"); // escolha manual: migração nunca força
+      }catch(e){}
       cloudSaveSettings();
     });
     document.getElementById("lock-pin-set-btn").addEventListener("click", function(){
@@ -2468,6 +2472,7 @@
   const LOCK_PIN_HASH_KEY = "jarvis_lock_pin_hash";
   const LOCK_PIN_LEN_KEY = "jarvis_lock_pin_len";
   const LOCK_STYLES = ["classico", "iris", "dossie", "corredor"];
+  const LOCK_FACE_MIGRATION_KEY = "jarvis_lock_face_migration"; // migração única p/ o Corredor (v1.8)
   let lockVisible = false;
   let lockGranting = false;
   let lockEnteredPin = "";
@@ -2488,7 +2493,25 @@
       const s = localStorage.getItem(LOCK_STYLE_KEY);
       if(LOCK_STYLES.indexOf(s) !== -1) return s;
     }catch(e){}
-    return "classico";
+    return "corredor"; // padrão dele desde a v1.8: desbloquear pelo rosto
+  }
+  // Migração única (v1.8): ele pediu "Coloca meu rosto", então quem ainda
+  // estava no Clássico (padrão antigo) passa para o Corredor uma vez só.
+  // Quem já tinha escolhido outro estilo não é mexido, e qualquer troca
+  // manual posterior nas configurações vale para sempre — a migração
+  // nunca força de novo. A marca sincroniza na nuvem com as settings.
+  function migrateLockStyleToFace(){
+    try{
+      if(localStorage.getItem(LOCK_FACE_MIGRATION_KEY) === "1") return false;
+      const saved = localStorage.getItem(LOCK_STYLE_KEY);
+      let changed = false;
+      if(!saved || saved === "classico"){
+        localStorage.setItem(LOCK_STYLE_KEY, "corredor");
+        changed = saved === "classico";
+      }
+      localStorage.setItem(LOCK_FACE_MIGRATION_KEY, "1");
+      return changed;
+    }catch(e){ return false; }
   }
   function getLockPinHash(){
     try{ return localStorage.getItem(LOCK_PIN_HASH_KEY) || ""; }catch(e){ return ""; }
@@ -2732,6 +2755,9 @@
     lockDetectorPromise.catch(function(){ lockDetectorPromise = null; });
     return lockDetectorPromise;
   }
+  function lockFallbackText(base){
+    return base + (getLockPinHash() ? " Use o PIN para desbloquear." : " Toque em Desbloquear para entrar.");
+  }
   function lockCameraFallback(msg){
     const box = document.getElementById("lock-face-box");
     if(box && lockVisible && getLockStyle() === "corredor"){
@@ -2743,17 +2769,20 @@
       box.style.left = "calc(50% - 75px)";
       box.style.top = "18%";
     }
+    lockFaceData = null;
+    lockSetHudReadout("");
     if(msg) lockSetMsg(msg);
   }
   function startLockCamera(){
     if(lockStream || lockCameraBusy) return;
     const video = document.getElementById("lock-video");
     if(!video || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-      lockCameraFallback("Câmera indisponível neste aparelho — use o código ou toque em Desbloquear.");
+      lockCameraFallback(lockFallbackText("Câmera indisponível neste aparelho."));
       return;
     }
     lockCameraBusy = true;
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
+    lockSetMsg("Procurando seu rosto — permita a câmera se o aparelho pedir.");
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "user" } }, audio: false })
       .then(function(stream){
         lockCameraBusy = false;
         if(!lockVisible || getLockStyle() !== "corredor"){
@@ -2761,18 +2790,22 @@
           return;
         }
         lockStream = stream;
+        lockCameraStartedAt = Date.now();
+        lockHintShown = false;
+        video.muted = true;
+        video.setAttribute("playsinline", "");
         video.srcObject = stream;
         const playPromise = video.play();
         if(playPromise && playPromise.catch) playPromise.catch(function(){});
         loadLockFaceDetector()
           .then(function(detector){ startLockDetection(detector); })
           .catch(function(){
-            lockCameraFallback("Detecção de rosto indisponível agora — use o código ou toque em Desbloquear.");
+            lockCameraFallback(lockFallbackText("Detecção de rosto indisponível agora."));
           });
       })
       .catch(function(){
         lockCameraBusy = false;
-        lockCameraFallback("Câmera não autorizada — use o código ou toque em Desbloquear. Toque na tela para tentar a câmera de novo.");
+        lockCameraFallback(lockFallbackText("Câmera não autorizada.") + " Toque na tela para tentar a câmera de novo.");
       });
   }
   function startLockDetection(detector){
@@ -2788,13 +2821,24 @@
       const detections = (result && result.detections) || [];
       if(!detections.length){
         lockFaceSince = 0;
+        lockFaceData = null;
         if(box) box.style.display = "none";
+        lockSetHudReadout("");
+        // Sem rosto por um tempo: dica clara, sem desistir do botão/PIN.
+        if(!lockHintShown && lockCameraStartedAt && Date.now() - lockCameraStartedAt > 6000){
+          lockHintShown = true;
+          stopLockStatusCycle();
+          lockSetStatus("PROCURANDO ROSTO...");
+          lockSetMsg(lockFallbackText("Aproxime o rosto da câmera, com boa luz, para desbloquear."));
+        }
         return;
       }
-      const bb = detections[0].boundingBox;
+      const det = detections[0];
+      const bb = det.boundingBox;
       if(!bb) return;
       // Converte as coordenadas do vídeo (object-fit: cover + espelho)
-      // para a posição na tela.
+      // para a posição na tela. Tudo calculado e desenhado só no aparelho:
+      // nenhuma imagem é salva ou enviada.
       const cw = window.innerWidth, ch = window.innerHeight;
       const vw = video.videoWidth, vh = video.videoHeight;
       const scale = Math.max(cw / vw, ch / vh);
@@ -2803,24 +2847,38 @@
       const w = bb.width * scale, h = bb.height * scale;
       const left = cw - (offsetX + (bb.originX + bb.width) * scale);
       const top = offsetY + bb.originY * scale;
+      const keypoints = (det.keypoints || []).map(function(k){
+        // keypoints do MediaPipe vêm normalizados (0..1) no quadro do vídeo
+        return {
+          x: cw - (offsetX + k.x * vw * scale),
+          y: offsetY + k.y * vh * scale
+        };
+      });
+      const score = (det.categories && det.categories[0] && typeof det.categories[0].score === "number")
+        ? det.categories[0].score : null;
+      lockFaceData = { left: left, top: top, w: w, h: h, keypoints: keypoints, score: score, at: Date.now() };
       if(box){
         box.classList.remove("fallback");
-        box.style.display = "block";
-        box.style.left = left + "px";
-        box.style.top = top + "px";
-        box.style.width = w + "px";
-        box.style.height = h + "px";
+        box.style.display = "none"; // a mira agora é desenhada no canvas de efeitos
       }
       const now = Date.now();
       if(!lockFaceSince){
         lockFaceSince = now;
         stopLockStatusCycle();
-        lockSetStatus("ROSTO DETECTADO — VERIFICANDO");
-      } else if(now - lockFaceSince >= 1200){
-        if(box) box.classList.add("found");
+        lockSetMsg("");
+      }
+      const progress = Math.min(100, Math.round((now - lockFaceSince) / 1200 * 100));
+      lockSetStatus("ROSTO DETECTADO — ANALISANDO " + progress + "%");
+      lockSetHudReadout(
+        "ALVO X:" + Math.round(left) + " Y:" + Math.round(top)
+        + "\nCAIXA " + Math.round(w) + "×" + Math.round(h)
+        + (score !== null ? "\nCONFIANÇA " + Math.round(score * 100) + "%" : "")
+        + "\nANÁLISE " + progress + "%"
+      );
+      if(now - lockFaceSince >= 1200){
         grantLockAccess();
       }
-    }, 160);
+    }, 140);
   }
   function stopLockDetection(){
     if(lockDetectTimer){ clearInterval(lockDetectTimer); lockDetectTimer = null; }
@@ -2828,6 +2886,8 @@
   }
   function stopLockCamera(){
     stopLockDetection();
+    lockFaceData = null;
+    lockCameraStartedAt = 0;
     if(lockStream){
       try{ lockStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){}
       lockStream = null;
@@ -2836,6 +2896,194 @@
     if(video){ try{ video.srcObject = null; }catch(e){} }
     const box = document.getElementById("lock-face-box");
     if(box){ box.style.display = "none"; box.classList.remove("found", "fallback"); }
+    lockSetHudReadout("");
+  }
+  function lockSetHudReadout(text){
+    const el = document.getElementById("lock-hud-readout");
+    if(el && el.textContent !== text) el.textContent = text;
+  }
+
+  /* ----- Efeitos de IA sobre o vídeo (canvas, só com a trava ativa) ----- */
+  // Mira nos cantos da caixa real do rosto, malha ligando os keypoints
+  // reais do detector, anéis girando ao redor do rosto, linha de
+  // varredura e partículas. É efeito visual sobre detecção de presença
+  // de rosto — não é reconhecimento de identidade.
+  let lockFaceData = null;
+  let lockCameraStartedAt = 0;
+  let lockHintShown = false;
+  let lockFxRaf = null;
+  let lockFxParticles = [];
+  let lockFxBurst = [];
+  function lockReducedMotion(){
+    try{ return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){ return false; }
+  }
+  function lockFxColors(){
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      accent: (cs.getPropertyValue("--accent") || "#2fb8ff").trim(),
+      accent2: (cs.getPropertyValue("--accent2") || "#8b5cf6").trim(),
+      good: (cs.getPropertyValue("--good") || "#10b981").trim()
+    };
+  }
+  function startLockFx(){
+    const canvas = document.getElementById("lock-fx");
+    if(!canvas || lockFxRaf) return;
+    const ctx = canvas.getContext("2d");
+    if(!ctx) return;
+    const reduced = lockReducedMotion();
+    lockFxParticles = [];
+    for(let i = 0; i < (reduced ? 0 : 42); i++){
+      lockFxParticles.push({
+        x: Math.random(), y: Math.random(),
+        r: 0.8 + Math.random() * 1.8,
+        vx: (Math.random() - 0.5) * 0.00035,
+        vy: -0.0002 - Math.random() * 0.0005,
+        a: 0.25 + Math.random() * 0.55
+      });
+    }
+    const frame = function(now){
+      if(!lockVisible || getLockStyle() !== "corredor"){ lockFxRaf = null; return; }
+      lockFxRaf = requestAnimationFrame(frame);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cw = window.innerWidth, ch = window.innerHeight;
+      if(canvas.width !== cw * dpr || canvas.height !== ch * dpr){
+        canvas.width = cw * dpr; canvas.height = ch * dpr;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+      const colors = lockFxColors();
+      const t = reduced ? 0 : now / 1000;
+      // partículas subindo devagar
+      lockFxParticles.forEach(function(p){
+        p.x += p.vx; p.y += p.vy;
+        if(p.y < -0.02){ p.y = 1.02; p.x = Math.random(); }
+        if(p.x < -0.02) p.x = 1.02; else if(p.x > 1.02) p.x = -0.02;
+        ctx.beginPath();
+        ctx.arc(p.x * cw, p.y * ch, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = colors.accent;
+        ctx.globalAlpha = p.a * (0.7 + 0.3 * Math.sin(t * 2 + p.x * 20));
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+      const face = lockFaceData;
+      if(face && Date.now() - face.at < 600){
+        const cx = face.left + face.w / 2, cy = face.top + face.h / 2;
+        const radius = Math.max(face.w, face.h) * 0.72;
+        const granting = lockGranting;
+        const main = granting ? colors.good : colors.accent;
+        // anéis girando ao redor do rosto
+        [1, 1.16].forEach(function(k, idx){
+          ctx.beginPath();
+          const start = t * (idx ? -0.7 : 0.9) + idx * 1.7;
+          ctx.arc(cx, cy, radius * k, start, start + Math.PI * 1.35);
+          ctx.strokeStyle = idx ? colors.accent2 : main;
+          ctx.globalAlpha = 0.75;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius * k, start + Math.PI, start + Math.PI * 1.45);
+          ctx.globalAlpha = 0.4;
+          ctx.stroke();
+        });
+        ctx.globalAlpha = 1;
+        // malha ligando os keypoints reais (olhos, nariz, boca, orelhas)
+        if(face.keypoints.length > 1){
+          ctx.strokeStyle = colors.accent2;
+          ctx.globalAlpha = 0.8;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          face.keypoints.forEach(function(p, i){
+            if(i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+          });
+          ctx.closePath();
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          face.keypoints.forEach(function(p){
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fillStyle = main;
+            ctx.shadowColor = main;
+            ctx.shadowBlur = reduced ? 0 : 10;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+          });
+        }
+        // mira nos cantos da caixa do rosto
+        const L = Math.min(34, face.w * 0.28);
+        ctx.strokeStyle = main;
+        ctx.lineWidth = 2.4;
+        ctx.shadowColor = main;
+        ctx.shadowBlur = reduced ? 0 : 8;
+        [[face.left, face.top, 1, 1], [face.left + face.w, face.top, -1, 1],
+         [face.left, face.top + face.h, 1, -1], [face.left + face.w, face.top + face.h, -1, -1]
+        ].forEach(function(c){
+          ctx.beginPath();
+          ctx.moveTo(c[0] + c[2] * L, c[1]);
+          ctx.lineTo(c[0], c[1]);
+          ctx.lineTo(c[0], c[1] + c[3] * L);
+          ctx.stroke();
+        });
+        ctx.shadowBlur = 0;
+        // linha de varredura subindo e descendo dentro da caixa
+        if(!reduced){
+          const phase = (Math.sin(t * 2.6) + 1) / 2;
+          const sy = face.top + phase * face.h;
+          const grad = ctx.createLinearGradient(face.left, 0, face.left + face.w, 0);
+          grad.addColorStop(0, "transparent");
+          grad.addColorStop(0.5, main);
+          grad.addColorStop(1, "transparent");
+          ctx.strokeStyle = grad;
+          ctx.globalAlpha = 0.9;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(face.left, sy);
+          ctx.lineTo(face.left + face.w, sy);
+          ctx.stroke();
+          ctx.globalAlpha = 0.12;
+          ctx.fillStyle = main;
+          ctx.fillRect(face.left, Math.min(sy, face.top + face.h * 0.5), face.w, Math.abs(sy - (face.top + face.h * 0.5)));
+          ctx.globalAlpha = 1;
+        }
+      }
+      // explosão de partículas ao conceder
+      if(lockFxBurst.length){
+        lockFxBurst = lockFxBurst.filter(function(p){ return p.life > 0; });
+        lockFxBurst.forEach(function(p){
+          p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 0.022;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fillStyle = colors.good;
+          ctx.globalAlpha = Math.max(0, p.life);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+      }
+    };
+    lockFxRaf = requestAnimationFrame(frame);
+  }
+  function stopLockFx(){
+    if(lockFxRaf){ cancelAnimationFrame(lockFxRaf); lockFxRaf = null; }
+    lockFxParticles = [];
+    lockFxBurst = [];
+    const canvas = document.getElementById("lock-fx");
+    if(canvas){
+      const ctx = canvas.getContext("2d");
+      if(ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+  function lockFxGrantBurst(){
+    if(lockReducedMotion()) return;
+    const cx = lockFaceData ? lockFaceData.left + lockFaceData.w / 2 : window.innerWidth / 2;
+    const cy = lockFaceData ? lockFaceData.top + lockFaceData.h / 2 : window.innerHeight / 2;
+    for(let i = 0; i < 46; i++){
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 1.2 + Math.random() * 4.2;
+      lockFxBurst.push({
+        x: cx, y: cy,
+        vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed - 1,
+        r: 1 + Math.random() * 2.6, life: 1
+      });
+    }
   }
 
   function showLockScreen(){
@@ -2857,14 +3105,15 @@
     document.getElementById("lock-unlock-btn").className = hasPin ? "" : "show";
     renderLockDots();
     startLockStatusCycle(lockStatusPhrases());
-    if(style === "corredor") startLockCamera();
+    if(style === "corredor"){ startLockFx(); startLockCamera(); }
   }
   function hideLockScreen(){
     const screen = document.getElementById("lock-screen");
     lockVisible = false;
     stopLockStatusCycle();
     if(lockTypeTimer){ clearInterval(lockTypeTimer); lockTypeTimer = null; }
-    stopLockCamera();
+    stopLockCamera(); // desliga os tracks: câmera nunca fica ligada após entrar
+    stopLockFx();
     if(screen){
       screen.classList.add("fade-out");
       setTimeout(function(){
@@ -2881,6 +3130,12 @@
     stopLockDetection();
     lockSetStatus("ACESSO CONCEDIDO", "granted");
     lockSetMsg("");
+    lockFxGrantBurst();
+    const lockScreenEl = document.getElementById("lock-screen");
+    if(lockScreenEl && !lockReducedMotion()){
+      lockScreenEl.classList.add("lock-glitch");
+      setTimeout(function(){ lockScreenEl.classList.remove("lock-glitch"); }, 950);
+    }
     setTimeout(function(){
       hideLockScreen();
       setTimeout(processAnnounceQueue, 1000); // avisos que esperaram atrás da trava
@@ -2912,6 +3167,14 @@
     const screen = document.getElementById("lock-screen");
     if(screen) screen.addEventListener("click", function(){
       if(lockVisible && getLockStyle() === "corredor" && !lockStream) startLockCamera();
+    });
+    document.addEventListener("visibilitychange", function(){
+      if(document.hidden){
+        if(lockVisible && getLockStyle() === "corredor"){ stopLockCamera(); stopLockFx(); }
+      } else if(lockVisible && !lockGranting && getLockStyle() === "corredor"){
+        startLockFx();
+        startLockCamera();
+      }
     });
     // Teclado físico também digita o PIN (computador/notebook).
     document.addEventListener("keydown", function(e){
@@ -3028,6 +3291,7 @@
       voiceUri: voiceUri, rate: getSavedRate(),
       ttsEngine: getTtsEngine(), googleVoice: getGoogleVoice(), geminiVoice: getGeminiVoice(),
       lockEnabled: getLockEnabled(), lockStyle: getLockStyle(),
+      lockFaceMigration: (function(){ try{ return localStorage.getItem(LOCK_FACE_MIGRATION_KEY) === "1"; }catch(e){ return false; } })(),
       autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
       autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
       brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(),
@@ -3077,9 +3341,15 @@
     if(typeof s.lockEnabled === "boolean"){
       try{ localStorage.setItem(LOCK_ENABLED_KEY, s.lockEnabled ? "1" : "0"); }catch(e){}
     }
+    if(s.lockFaceMigration === true){
+      try{ localStorage.setItem(LOCK_FACE_MIGRATION_KEY, "1"); }catch(e){}
+    }
     if(s.lockStyle && LOCK_STYLES.indexOf(s.lockStyle) !== -1){
       try{ localStorage.setItem(LOCK_STYLE_KEY, s.lockStyle); }catch(e){}
     }
+    // Nuvem ainda no Clássico e migração não feita: aplica o Corredor e
+    // sobe a correção para a nuvem não desfazer na próxima abertura.
+    if(migrateLockStyleToFace()) cloudSaveSettings();
     if(typeof s.autoEnabled === "boolean"){
       try{ localStorage.setItem(AUTO_ENABLED_KEY, s.autoEnabled ? "1" : "0"); }catch(e){}
     }

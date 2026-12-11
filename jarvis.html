@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.7 · REBUILD</div>
+    <div class="boot-version">v1.8 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -39,7 +39,9 @@
     <div class="lock-corner tr"></div>
     <div class="lock-corner bl"></div>
     <div class="lock-corner br"></div>
+    <canvas id="lock-fx"></canvas>
     <div id="lock-face-box"><span class="lock-face-tag">ROSTO</span></div>
+    <div id="lock-hud-readout"></div>
     <div class="lock-center">
       <div id="lock-visual"></div>
       <div class="lock-name">JARVIS</div>
@@ -317,7 +319,7 @@
           <option value="classico">Animação: Clássico</option>
           <option value="iris">Animação: Iris</option>
           <option value="dossie">Animação: Dossiê</option>
-          <option value="corredor">Animação: Corredor (câmera)</option>
+          <option value="corredor">Animação: Corredor (rosto na câmera)</option>
         </select>
       </div>
       <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
@@ -398,6 +400,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.7"></script>
+<script src="app.js?v=1.8"></script>
 </body>
 </html>
