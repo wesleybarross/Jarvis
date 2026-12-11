@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "2.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "2.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -1300,6 +1300,7 @@
   const ROUTE_CACHE_KEY = "jarvis_route_cache";
   const SP_CENTER = { lat: -23.5505, lon: -46.6333 };
   let trafficMapLoaded = false;
+  let trafficExpanded = false;
   let trafficCenterLabel = "São Paulo";
   let routeState = null; // { minutes, km, at } do trajeto estimado
   let routeError = "";
@@ -1322,6 +1323,7 @@
     if(!wrap) return;
     trafficCenterLabel = label || trafficCenterLabel;
     setTrafficStatus(trafficCenterLabel);
+    renderRoute();
     const open = document.getElementById("traffic-open-waze");
     if(open) open.href = "https://www.waze.com/live-map?lat=" + encodeURIComponent(lat) + "&lng=" + encodeURIComponent(lon) + "&zoom=" + (zoom || 12);
     let frame = document.getElementById("traffic-frame");
@@ -1343,6 +1345,21 @@
         setTrafficStatus(trafficCenterLabel + " · se o mapa não aparecer, toque em Abrir no Waze");
       }
     }, 12000);
+  }
+  // Cartão recolhível: recolhido mostra só o resumo do trajeto; expandido
+  // abre o mapa ao vivo (carregado preguiçosamente só na primeira expansão
+  // e mantido ao recolher, para não recarregar à toa). O estado lembra na
+  // sessão; ao abrir a Jarvis, o padrão é recolhido.
+  function setTrafficExpanded(open){
+    trafficExpanded = !!open;
+    const panel = document.getElementById("traffic-panel");
+    if(panel) panel.classList.toggle("expanded", trafficExpanded);
+    const toggle = document.getElementById("traffic-toggle-btn");
+    if(toggle) toggle.setAttribute("aria-expanded", trafficExpanded ? "true" : "false");
+    try{ sessionStorage.setItem("jarvis_traffic_expanded", trafficExpanded ? "1" : "0"); }catch(e){}
+    if(trafficExpanded && !document.getElementById("traffic-frame")){
+      loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+    }
   }
   function locateTraffic(){
     if(!navigator.geolocation){
@@ -1437,13 +1454,14 @@
     const el = document.getElementById("traffic-route");
     if(!el) return;
     if(!routeConfigured()){
-      el.innerHTML = "<span class=\"traffic-hint\">Cadastre casa e trabalho em Configurações → Trânsito para ver aqui o tempo estimado do trajeto.</span>";
+      el.innerHTML = "<span class=\"traffic-hint\">Mapa ao vivo de " + esc(trafficCenterLabel)
+        + " · cadastre casa e trabalho em Configurações → Trânsito para ver aqui o tempo estimado do trajeto.</span>";
       return;
     }
     const cached = routeState || loadRouteCache();
     if(cached){
-      el.innerHTML = "Casa → Trabalho: <span class=\"traffic-est\">~" + cached.minutes + " min (" + routeKmText(cached.km) + " km)</span>"
-        + " <span class=\"traffic-hint\">estimativa sem trânsito ao vivo</span>";
+      el.innerHTML = "Casa → Trabalho: <span class=\"traffic-est\">~" + cached.minutes + " min · " + routeKmText(cached.km) + " km</span>"
+        + " <span class=\"traffic-hint\">· estimativa sem trânsito ao vivo</span>";
     } else if(routeError){
       el.innerHTML = "<span class=\"traffic-hint\">" + esc(routeError) + "</span>";
     } else {
@@ -1459,29 +1477,18 @@
       + " quilômetros — estimativa de fluxo livre, SEM trânsito ao vivo; nunca apresente como condição real do trânsito.";
   }
   function initTrafficUI(){
-    const loadBtn = document.getElementById("traffic-load-btn");
-    if(loadBtn) loadBtn.addEventListener("click", function(){
-      loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
+    const toggle = document.getElementById("traffic-toggle-btn");
+    if(toggle) toggle.addEventListener("click", function(){
+      setTrafficExpanded(!trafficExpanded);
     });
     const locateBtn = document.getElementById("traffic-locate-btn");
     if(locateBtn) locateBtn.addEventListener("click", locateTraffic);
     renderRoute();
     if(routeConfigured()) ensureRoute(false);
-    // Carregamento preguiçoso: o mapa só entra quando a seção aparece na tela.
-    const panel = document.getElementById("traffic-panel");
-    if(panel && "IntersectionObserver" in window){
-      const obs = new IntersectionObserver(function(entries){
-        entries.forEach(function(en){
-          if(en.isIntersecting){
-            if(!document.getElementById("traffic-frame")){
-              loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
-            }
-            obs.disconnect();
-          }
-        });
-      }, { rootMargin: "120px" });
-      obs.observe(panel);
-    }
+    // Padrão recolhido ao abrir; se ele expandiu nesta sessão, lembra.
+    let remembered = false;
+    try{ remembered = sessionStorage.getItem("jarvis_traffic_expanded") === "1"; }catch(e){}
+    if(remembered) setTrafficExpanded(true);
   }
   // Comando de trânsito por voz/texto, resolvido localmente (sem Gemini):
   // abre o mapa ao vivo e, se houver trajeto, fala a estimativa com a ressalva.
@@ -1493,10 +1500,8 @@
       || norm.indexOf("tempo de trajeto") !== -1
       || norm.indexOf("como esta o caminho") !== -1;
     if(!asks) return false;
+    setTrafficExpanded(true);
     scrollToPanel("traffic-panel");
-    if(!document.getElementById("traffic-frame")){
-      loadTrafficMap(SP_CENTER.lat, SP_CENTER.lon, 12, "São Paulo");
-    }
     function reply(msg){
       sessionMessages.push({ role: "user", content: text });
       sessionMessages.push({ role: "assistant", content: msg });
@@ -4440,7 +4445,7 @@
         parts.push({
           id: "transito", title: "Trânsito", icon: "🚗",
           speech: "De casa até o trabalho, cerca de " + route.minutes + " minutos, "
-            + routeKmText(route.km) + " quilômetros. É uma estimativa sem trânsito ao vivo; o mapa do Waze, na seção Trânsito, mostra a condição real.",
+            + routeKmText(route.km) + " quilômetros. É uma estimativa sem trânsito ao vivo; o mapa do Waze, no cartão de Trânsito, mostra a condição real.",
           lines: ["Casa → Trabalho: ~" + route.minutes + " min (" + routeKmText(route.km) + " km)",
             "Estimativa sem trânsito ao vivo — condição real no mapa do Waze"]
         });
