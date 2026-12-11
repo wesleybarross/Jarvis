@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.1 · REBUILD</div>
+    <div class="boot-version">v1.2 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -105,6 +105,27 @@
       </div>
       <div id="graph-container"></div>
       <div id="legend" class="legend"></div>
+    </div>
+
+
+    <!-- ===== AGENTES ===== -->
+    <div class="brain-panel agents-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🛰️ AGENTES</div>
+          <div class="brain-sub">orquestração de tarefas — diga "adiciona tarefa" ou "minhas tarefas"</div>
+        </div>
+        <div class="brain-right">
+          <span id="agents-count" class="brain-count"></span>
+        </div>
+      </div>
+      <div id="agents-network"></div>
+      <div class="agent-add-row">
+        <input id="agent-task-input" type="text" placeholder="Nova tarefa" maxlength="120">
+        <select id="agent-task-agent" title="Agente responsável"></select>
+        <button id="agent-task-add-btn">Adicionar</button>
+      </div>
+      <div id="agents-board" class="agents-board"></div>
     </div>
 
     <!-- ===== RODAPÉ ===== -->
@@ -281,6 +302,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.1"></script>
+<script src="app.js?v=1.2"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -78,6 +78,7 @@
   // texto, e a limpeza de notas nunca apaga esse documento.
 
   const SETTINGS_DOC_ID = "settings";
+  const AGENTS_DOC_ID = "agents_tasks"; // tarefas dos agentes, mesmo esquema do doc de settings
 
   const AREA = {
     metas:       { label: "Metas",      color: "#fbbf24" },
@@ -147,7 +148,7 @@
       db.collection("jarvis_notes").get().then(function(snap){
         const ids = {};
         notesState.forEach(function(n){ ids[n.id] = true; });
-        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
+        snap.forEach(function(doc){ if(doc.id === SETTINGS_DOC_ID || doc.id === AGENTS_DOC_ID) return; if(!ids[doc.id]) doc.ref.delete(); });
       }).catch(function(){});
     }catch(e){ setCloudStatus("off"); }
   }
@@ -189,6 +190,275 @@
   }
   function normalize(s){
     return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  }
+
+
+  /* ===================== AGENTES (orquestração de tarefas) ===================== */
+  // Painel de agentes: orquestrador no centro, agentes em volta e quadro
+  // de tarefas (na fila -> executando -> resolvido). As tarefas ficam no
+  // localStorage e sincronizam num documento reservado ("agents_tasks")
+  // dentro da coleção jarvis_notes — mesmo esquema do doc "settings",
+  // porque as regras do Firestore só liberam essa coleção. Só tarefas
+  // sincronizam; chaves e PIN nunca saem do aparelho.
+  const AGENTS = [
+    { id: "construtor",  label: "Construtor" },
+    { id: "jarvis",      label: "Jarvis" },
+    { id: "designer",    label: "Designer" },
+    { id: "carreira",    label: "Carreira" },
+    { id: "pesquisador", label: "Pesquisador" },
+    { id: "agenda",      label: "Agenda" }
+  ];
+  const TASK_STATUS = [
+    { id: "fila",       label: "Na fila" },
+    { id: "executando", label: "Executando" },
+    { id: "resolvido",  label: "Resolvido" }
+  ];
+  const AGENTS_LS_KEY = "jarvis_agents_tasks";
+  let agentsState = loadAgentsState();
+  let agentsSaveTimer = null;
+
+  function agentLabel(id){
+    const a = AGENTS.find(function(x){ return x.id === id; });
+    return a ? a.label : "Construtor";
+  }
+  function seedAgentTasks(){
+    const now = Date.now();
+    return [
+      { id: "seed1", title: "Financeiro do painel central", agent: "construtor", status: "resolvido", createdAt: now, updatedAt: now },
+      { id: "seed2", title: "Bloco de resumo só quando tem problema", agent: "construtor", status: "resolvido", createdAt: now, updatedAt: now },
+      { id: "seed3", title: "Escolher foto de perfil do Instagram", agent: "designer", status: "fila", createdAt: now, updatedAt: now },
+      { id: "seed4", title: "Reconectar Google na Jarvis", agent: "jarvis", status: "fila", createdAt: now, updatedAt: now }
+    ];
+  }
+  function loadAgentsState(){
+    try{
+      const raw = localStorage.getItem(AGENTS_LS_KEY);
+      if(raw){
+        const p = JSON.parse(raw);
+        if(p && Array.isArray(p.tasks)) return { seeded: !!p.seeded, tasks: p.tasks, deleted: Array.isArray(p.deleted) ? p.deleted : [] };
+      }
+    }catch(e){}
+    // Primeira vez neste aparelho: semeia com as tarefas reais de hoje.
+    // O campo seeded impede re-semear se ele apagar tudo depois.
+    return { seeded: true, tasks: seedAgentTasks(), deleted: [] };
+  }
+  function persistAgents(){
+    try{ localStorage.setItem(AGENTS_LS_KEY, JSON.stringify(agentsState)); }catch(e){}
+    cloudSaveAgents();
+  }
+  function cloudSaveAgents(){
+    if(!db) return;
+    if(agentsSaveTimer) clearTimeout(agentsSaveTimer);
+    agentsSaveTimer = setTimeout(function(){
+      try{
+        db.collection("jarvis_notes").doc(AGENTS_DOC_ID).set({
+          seeded: agentsState.seeded,
+          tasks: agentsState.tasks,
+          deleted: agentsState.deleted,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true }).catch(function(){});
+      }catch(e){}
+    }, 500);
+  }
+  // Mescla nuvem + local sem perder tarefa: união por id (vale a versão
+  // mais recente de cada tarefa) e exclusões respeitadas dos dois lados.
+  function cloudLoadAgents(){
+    if(!db) return;
+    db.collection("jarvis_notes").doc(AGENTS_DOC_ID).get().then(function(doc){
+      if(doc.exists){
+        const d = doc.data() || {};
+        const cloudTasks = Array.isArray(d.tasks) ? d.tasks : [];
+        const deleted = {};
+        (agentsState.deleted || []).concat(Array.isArray(d.deleted) ? d.deleted : []).forEach(function(id){ deleted[id] = true; });
+        const byId = {};
+        cloudTasks.concat(agentsState.tasks).forEach(function(t){
+          if(!t || !t.id || deleted[t.id]) return;
+          if(!byId[t.id] || (t.updatedAt || 0) >= (byId[t.id].updatedAt || 0)) byId[t.id] = t;
+        });
+        agentsState = {
+          seeded: agentsState.seeded || !!d.seeded,
+          tasks: Object.keys(byId).map(function(id){ return byId[id]; }),
+          deleted: Object.keys(deleted)
+        };
+        try{ localStorage.setItem(AGENTS_LS_KEY, JSON.stringify(agentsState)); }catch(e){}
+        renderAgents();
+      }
+      cloudSaveAgents(); // sobe o estado mesclado (ou o seed, na primeira vez)
+    }).catch(function(){});
+  }
+  function addAgentTask(title, agent){
+    const now = Date.now();
+    const task = {
+      id: "t" + now.toString(36) + Math.floor(Math.random() * 1e6).toString(36),
+      title: title, agent: agent || "construtor", status: "fila",
+      createdAt: now, updatedAt: now
+    };
+    agentsState.tasks.push(task);
+    persistAgents();
+    renderAgents();
+    return task;
+  }
+  function moveAgentTask(id, status){
+    const t = agentsState.tasks.find(function(x){ return x.id === id; });
+    if(!t) return null;
+    t.status = status;
+    t.updatedAt = Date.now();
+    persistAgents();
+    renderAgents();
+    return t;
+  }
+  function deleteAgentTask(id){
+    agentsState.tasks = agentsState.tasks.filter(function(x){ return x.id !== id; });
+    if(agentsState.deleted.indexOf(id) === -1) agentsState.deleted.push(id);
+    persistAgents();
+    renderAgents();
+  }
+  function tasksByStatus(status){
+    return agentsState.tasks
+      .filter(function(t){ return t.status === status; })
+      .sort(function(a, b){ return (a.createdAt || 0) - (b.createdAt || 0); });
+  }
+  function agentsSummaryText(){
+    const fila = tasksByStatus("fila"), exec = tasksByStatus("executando"), res = tasksByStatus("resolvido");
+    let txt = "AGENTES — quadro de tarefas do usuário (use apenas estes dados ao falar de tarefas, nunca invente): "
+      + exec.length + " executando, " + fila.length + " na fila, " + res.length + " resolvidas.";
+    if(exec.length) txt += " Executando: " + exec.map(function(t){ return t.title + " (" + agentLabel(t.agent) + ")"; }).join("; ") + ".";
+    if(fila.length) txt += " Na fila: " + fila.map(function(t){ return t.title + " (" + agentLabel(t.agent) + ")"; }).join("; ") + ".";
+    if(res.length) txt += " Resolvidas: " + res.slice(-5).map(function(t){ return t.title; }).join("; ") + ".";
+    return txt;
+  }
+  function renderAgents(){
+    const net = document.getElementById("agents-network");
+    const board = document.getElementById("agents-board");
+    if(!net || !board) return;
+    const execAgents = {};
+    agentsState.tasks.forEach(function(t){ if(t.status === "executando") execAgents[t.agent] = true; });
+    // Rede HUD: orquestrador no centro, agentes em volta
+    const cx = 260, cy = 150, rx = 195, ry = 105;
+    let svg = '<svg viewBox="0 0 520 300" role="img" aria-label="Rede de agentes">';
+    AGENTS.forEach(function(a, i){
+      const ang = (Math.PI * 2 * i / AGENTS.length) - Math.PI / 2;
+      const x = cx + rx * Math.cos(ang), y = cy + ry * Math.sin(ang);
+      const on = !!execAgents[a.id];
+      svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" class="agent-link' + (on ? " on" : "") + '"/>';
+    });
+    svg += '<circle cx="' + cx + '" cy="' + cy + '" r="34" class="agent-core-ring"/><circle cx="' + cx + '" cy="' + cy + '" r="24" class="agent-core"/>'
+      + '<text x="' + cx + '" y="' + (cy + 52) + '" class="agent-name core">' + esc(CONFIG.name.toUpperCase()) + '</text>'
+      + '<text x="' + cx + '" y="' + (cy + 66) + '" class="agent-sub">ORQUESTRADOR</text>';
+    AGENTS.forEach(function(a, i){
+      const ang = (Math.PI * 2 * i / AGENTS.length) - Math.PI / 2;
+      const x = cx + rx * Math.cos(ang), y = cy + ry * Math.sin(ang);
+      const on = !!execAgents[a.id];
+      const count = agentsState.tasks.filter(function(t){ return t.agent === a.id && t.status !== "resolvido"; }).length;
+      svg += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="17" class="agent-node' + (on ? " on" : "") + '"/>'
+        + '<text x="' + x.toFixed(1) + '" y="' + (y + 34).toFixed(1) + '" class="agent-name">' + esc(a.label) + '</text>'
+        + (count ? '<text x="' + x.toFixed(1) + '" y="' + (y + 47).toFixed(1) + '" class="agent-sub">' + count + (count === 1 ? " tarefa" : " tarefas") + '</text>' : "");
+    });
+    svg += "</svg>";
+    net.innerHTML = svg;
+    // Quadro de tarefas
+    board.innerHTML = TASK_STATUS.map(function(col){
+      const list = tasksByStatus(col.id);
+      const cards = list.map(function(t){
+        const date = t.createdAt ? new Date(t.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) : "";
+        let actions = "";
+        if(col.id === "fila") actions += '<button class="agent-act" data-act="executando" data-id="' + esc(t.id) + '">Executar</button>';
+        if(col.id === "executando") actions += '<button class="agent-act" data-act="resolvido" data-id="' + esc(t.id) + '">Resolver</button><button class="agent-act" data-act="fila" data-id="' + esc(t.id) + '">Voltar</button>';
+        if(col.id === "resolvido") actions += '<button class="agent-act" data-act="fila" data-id="' + esc(t.id) + '">Reabrir</button>';
+        actions += '<button class="agent-act danger" data-act="excluir" data-id="' + esc(t.id) + '" title="Excluir tarefa">Excluir</button>';
+        return '<div class="agent-task"><div class="agent-task-title">' + esc(t.title) + '</div>'
+          + '<div class="agent-task-meta">' + esc(agentLabel(t.agent)) + (date ? " · " + date : "") + '</div>'
+          + '<div class="agent-task-actions">' + actions + '</div></div>';
+      }).join("");
+      return '<div class="agent-col"><div class="agent-col-head">' + col.label + ' <span class="agent-count">' + list.length + '</span></div>'
+        + (cards || '<div class="agent-empty">Nenhuma tarefa</div>') + '</div>';
+    }).join("");
+    board.querySelectorAll(".agent-act").forEach(function(b){
+      b.addEventListener("click", function(){
+        const act = b.getAttribute("data-act"), id = b.getAttribute("data-id");
+        if(act === "excluir") deleteAgentTask(id); else moveAgentTask(id, act);
+      });
+    });
+    const total = document.getElementById("agents-count");
+    if(total) total.textContent = tasksByStatus("executando").length + " executando · " + tasksByStatus("fila").length + " na fila · " + tasksByStatus("resolvido").length + " resolvidas";
+  }
+  function initAgentsUI(){
+    const sel = document.getElementById("agent-task-agent");
+    if(sel && !sel.options.length){
+      AGENTS.forEach(function(a){
+        const o = document.createElement("option");
+        o.value = a.id; o.textContent = a.label;
+        sel.appendChild(o);
+      });
+    }
+    const addBtn = document.getElementById("agent-task-add-btn");
+    const input = document.getElementById("agent-task-input");
+    function submit(){
+      const title = input.value.trim();
+      if(!title) return;
+      addAgentTask(title, sel ? sel.value : "construtor");
+      input.value = "";
+    }
+    if(addBtn) addBtn.addEventListener("click", submit);
+    if(input) input.addEventListener("keydown", function(e){ if(e.key === "Enter") submit(); });
+    renderAgents();
+    cloudLoadAgents();
+  }
+  // Comandos de tarefa por voz/texto, resolvidos localmente (sem Gemini):
+  // criar, listar e concluir tarefas do quadro de agentes.
+  function handleAgentCommand(text){
+    const norm = normalize(text).trim();
+    function reply(msg){
+      sessionMessages.push({ role: "user", content: text });
+      sessionMessages.push({ role: "assistant", content: msg });
+      setBusy(true);
+      setState("thinking");
+      speak(msg);
+      return true;
+    }
+    // Criar: "adiciona tarefa: X", "nova tarefa X", "cria tarefa pro Designer: X"
+    const addMatch = norm.match(/^(?:jarvis[, ]+)?(?:adiciona|adicionar|cria|criar|nova|novo|coloca|colocar)\s+(?:uma\s+)?tarefa\s*(.*)$/);
+    if(addMatch){
+      let rest = (addMatch[1] || "").trim();
+      let agent = "construtor";
+      AGENTS.forEach(function(a){
+        const an = normalize(a.label);
+        const re = new RegExp("^(?:pro|para o|para a|para|do|da)\s+" + an + "\b\s*:?\s*");
+        if(re.test(rest)){ agent = a.id; rest = rest.replace(re, "").trim(); }
+      });
+      rest = rest.replace(/^[:\-]\s*/, "").trim();
+      if(!rest) return reply("Qual é a tarefa, " + CONFIG.address + "? Diga, por exemplo: adiciona tarefa, revisar o site do cliente.");
+      // Recupera o título com a grafia original quando possível
+      const title = rest.charAt(0).toUpperCase() + rest.slice(1);
+      addAgentTask(title, agent);
+      return reply("Tarefa adicionada na fila do agente " + agentLabel(agent) + ", " + CONFIG.address + ": " + title + ".");
+    }
+    // Concluir / começar: "conclui a tarefa X", "começa a tarefa X"
+    const moveMatch = norm.match(/^(?:jarvis[, ]+)?(conclui|concluir|termina|terminar|finaliza|finalizar|comeca|comecar|inicia|iniciar|executa|executar)\s+(?:a\s+)?tarefa\s+(.+)$/);
+    if(moveMatch){
+      const query = moveMatch[2].trim();
+      const start = /^(comeca|comecar|inicia|iniciar|executa|executar)$/.test(moveMatch[1]);
+      const target = agentsState.tasks.find(function(t){
+        return normalize(t.title).indexOf(query) !== -1 || query.indexOf(normalize(t.title)) !== -1;
+      });
+      if(!target) return reply("Não encontrei essa tarefa no quadro, " + CONFIG.address + ".");
+      moveAgentTask(target.id, start ? "executando" : "resolvido");
+      return reply(start
+        ? "Tarefa em execução, " + CONFIG.address + ": " + target.title + "."
+        : "Tarefa resolvida, " + CONFIG.address + ": " + target.title + ".");
+    }
+    // Listar: "minhas tarefas", "o que está executando", "o que tem na fila"
+    if(norm.indexOf("minhas tarefas") !== -1 || norm.indexOf("quadro de tarefas") !== -1
+      || norm.indexOf("o que esta executando") !== -1 || norm.indexOf("o que tem na fila") !== -1
+      || norm.indexOf("tarefas dos agentes") !== -1){
+      const fila = tasksByStatus("fila"), exec = tasksByStatus("executando"), res = tasksByStatus("resolvido");
+      let msg = "No quadro de agentes, " + CONFIG.address + ": " + exec.length + " executando, " + fila.length + " na fila e " + res.length + " resolvidas.";
+      if(exec.length) msg += " Executando agora: " + exec.map(function(t){ return t.title; }).join("; ") + ".";
+      if(fila.length) msg += " Na fila: " + fila.slice(0, 3).map(function(t){ return t.title; }).join("; ") + (fila.length > 3 ? ", e mais " + (fila.length - 3) + "." : ".");
+      if(!exec.length && !fila.length) msg += " Nada pendente no momento.";
+      return reply(msg);
+    }
+    return false;
   }
 
   /* ===================== BOOT / ATIVAÇÃO ===================== */
@@ -403,6 +673,7 @@
     initRecognition();
     startRecognition();
     renderGraph();
+    initAgentsUI();
     cloudLoadNotes();
     cloudLoadSettings();
     refreshWeather();
@@ -1972,6 +2243,7 @@
       'Responda SEMPRE em português do Brasil, em frases curtas (2 a 5 frases), adequadas para serem faladas em voz alta. Nunca use emojis, markdown, listas, asteriscos ou qualquer formatação — apenas texto corrido natural.',
       'Escreva todos os números sempre em algarismos (por exemplo 33, 2027, 100, 2), nunca por extenso.',
       'Seja preciso com fatos, datas e números. Se não souber algo com certeza, diga que não sabe em vez de inventar — nunca chute informações.',
+      agentsSummaryText(),
       'SECOND BRAIN — contexto pessoal do usuário, use-o para personalizar suas respostas sempre que fizer sentido:' + brain,
       'PROTOCOLO DE MEMÓRIA VIVA: se o usuário revelar algo novo e duradouro sobre a vida dele (uma meta, um projeto, uma mudança de carreira, algo financeiro, de aprendizado, saúde ou relações), TERMINE sua resposta com uma linha no formato EXATO [[SAVE:area|titulo|texto]], onde area é uma destas: metas, trabalho, projetos, financas, aprendizado, saude, relacoes, meta. Se já existir uma nota com esse título, ela será atualizada; senão, uma nova nasce. Inclua essa linha APENAS quando houver algo realmente novo para guardar — não force isso em toda resposta.'
     ];
@@ -2016,6 +2288,10 @@
       || normCmd.indexOf("resumo da manha") !== -1
       || normCmd.indexOf("briefing") !== -1
       || normCmd.indexOf("como esta meu dia") !== -1;
+
+    // Comandos do quadro de agentes são resolvidos localmente,
+    // mesmo sem chave do Gemini.
+    if(handleAgentCommand(text)){ briefingMode = false; triageMode = false; return; }
 
     const key = localStorage.getItem("gemini_key");
     if(!key){
