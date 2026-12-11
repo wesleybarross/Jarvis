@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.8"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "1.9"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -2473,6 +2473,8 @@
   const LOCK_PIN_LEN_KEY = "jarvis_lock_pin_len";
   const LOCK_STYLES = ["classico", "iris", "dossie", "corredor"];
   const LOCK_FACE_MIGRATION_KEY = "jarvis_lock_face_migration"; // migração única p/ o Corredor (v1.8)
+  const LOCK_SCAN_MS = 10000; // v1.9: escaneamento do rosto dura ~10s antes de conceder
+  const LOCK_NO_FACE_FALLBACK_MS = 20000; // sem rosto por ~20s, o botão DESBLOQUEAR reaparece
   let lockVisible = false;
   let lockGranting = false;
   let lockEnteredPin = "";
@@ -2481,7 +2483,11 @@
   let lockTypeTimer = null;
   let lockStream = null;
   let lockDetectTimer = null;
-  let lockFaceSince = 0;
+  let lockScanMs = 0; // tempo acumulado de rosto presente nesta sessão da trava
+  let lockLastDetectAt = 0;
+  let lockNoFaceSince = 0;
+  let lockCameraFailed = false;
+  let lockWatchTimer = null;
   let lockCameraBusy = false;
   let lockDetectorPromise = null;
 
@@ -2563,6 +2569,57 @@
   function lockSetMsg(text){
     const el = document.getElementById("lock-msg");
     if(el) el.textContent = text || "";
+  }
+  // v1.9: durante o escaneamento facial (Corredor) o botão DESBLOQUEAR
+  // fica fora da tela — é só o rosto e os efeitos. Ele só reaparece como
+  // fallback: câmera negada/indisponível, detector falhou ou ~20s sem
+  // rosto. Com PIN definido o botão nunca aparece (o teclado é o caminho)
+  // e nos outros estilos ele continua visível como sempre.
+  function updateLockUnlockVisibility(){
+    const btn = document.getElementById("lock-unlock-btn");
+    if(!btn) return;
+    let show = false;
+    if(!getLockPinHash()){
+      if(getLockStyle() !== "corredor") show = true;
+      else if(lockCameraFailed) show = true;
+      else if(lockNoFaceSince && Date.now() - lockNoFaceSince >= LOCK_NO_FACE_FALLBACK_MS) show = true;
+    }
+    btn.className = show ? "show" : "";
+  }
+  function lockScanProgress(){
+    return Math.min(100, Math.round(lockScanMs / LOCK_SCAN_MS * 100));
+  }
+  // Fases do escaneamento de ~10s (efeito visual sobre presença de rosto,
+  // sem métrica de identidade).
+  function lockScanPhase(progress){
+    if(progress < 25) return "ROSTO DETECTADO — ANALISANDO";
+    if(progress < 55) return "ANALISANDO TRAÇOS FACIAIS";
+    if(progress < 85) return "VERIFICANDO PADRÕES";
+    return "CONFIRMANDO PRESENÇA";
+  }
+  // Vigia do fallback: garante que o botão reapareça após ~20s sem rosto
+  // mesmo se a detecção ainda estiver carregando ou o vídeo não estiver
+  // pronto (quando o intervalo de detecção ainda não roda).
+  function startLockWatch(){
+    stopLockWatch();
+    lockWatchTimer = setInterval(function(){
+      if(!lockVisible || lockGranting || getLockStyle() !== "corredor") return;
+      updateLockUnlockVisibility();
+      if(!lockCameraFailed && !lockFallbackBtnShown && lockNoFaceSince
+          && Date.now() - lockNoFaceSince >= LOCK_NO_FACE_FALLBACK_MS
+          && !(lockFaceData && Date.now() - lockFaceData.at < 1000)){
+        lockFallbackBtnShown = true;
+        if(lockScanMs <= 0){
+          stopLockStatusCycle();
+          lockSetStatus("PROCURANDO ROSTO...");
+        }
+        lockSetMsg(lockFallbackText("Não encontrei seu rosto. Aproxime-se da câmera, com boa luz, para desbloquear."));
+        updateLockUnlockVisibility();
+      }
+    }, 500);
+  }
+  function stopLockWatch(){
+    if(lockWatchTimer){ clearInterval(lockWatchTimer); lockWatchTimer = null; }
   }
   // Frases de varredura que giram enquanto aguarda a identificação.
   function startLockStatusCycle(phrases){
@@ -2714,14 +2771,16 @@
           lockSetMsg("Esqueceu o PIN? Limpe os dados do site no navegador para redefinir.");
         }
         setTimeout(function(){
-          if(lockVisible && !lockGranting) startLockStatusCycle(lockStatusPhrases());
+          // Não atropela o status do escaneamento facial em andamento.
+          const scanning = getLockStyle() === "corredor" && lockFaceData && Date.now() - lockFaceData.at < 1000;
+          if(lockVisible && !lockGranting && !scanning) startLockStatusCycle(lockStatusPhrases());
         }, 1400);
       }
     }).catch(function(){});
   }
   function lockStatusPhrases(){
     const style = getLockStyle();
-    if(style === "corredor") return ["PROCURANDO ROSTO...", "ANALISANDO TRAÇOS FACIAIS", "AGUARDANDO IDENTIFICAÇÃO"];
+    if(style === "corredor") return ["PROCURANDO ROSTO...", "AGUARDANDO IDENTIFICAÇÃO", "POSICIONE O ROSTO NA CÂMERA"];
     if(style === "iris") return ["ESCANEANDO ÍRIS...", "VERIFICANDO PADRÃO OCULAR", "AGUARDANDO IDENTIFICAÇÃO"];
     if(style === "dossie") return ["CONSULTANDO DOSSIÊ...", "VERIFICANDO CREDENCIAIS", "AGUARDANDO IDENTIFICAÇÃO"];
     return ["AGUARDANDO IDENTIFICAÇÃO", "VERIFICANDO CREDENCIAIS", "ANALISANDO ASSINATURA"];
@@ -2770,6 +2829,8 @@
       box.style.top = "18%";
     }
     lockFaceData = null;
+    lockCameraFailed = true; // fallback: botão DESBLOQUEAR volta para a tela
+    updateLockUnlockVisibility();
     lockSetHudReadout("");
     if(msg) lockSetMsg(msg);
   }
@@ -2781,6 +2842,8 @@
       return;
     }
     lockCameraBusy = true;
+    lockCameraFailed = false; // tentando a câmera: botão sai da tela de novo
+    updateLockUnlockVisibility();
     lockSetMsg("Procurando seu rosto — permita a câmera se o aparelho pedir.");
     navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "user" } }, audio: false })
       .then(function(stream){
@@ -2791,7 +2854,10 @@
         }
         lockStream = stream;
         lockCameraStartedAt = Date.now();
+        lockNoFaceSince = lockCameraStartedAt; // relógio dos ~20s sem rosto
         lockHintShown = false;
+        lockFallbackBtnShown = false;
+        updateLockUnlockVisibility();
         video.muted = true;
         video.setAttribute("playsinline", "");
         video.srcObject = stream;
@@ -2812,25 +2878,53 @@
     stopLockDetection();
     const video = document.getElementById("lock-video");
     const box = document.getElementById("lock-face-box");
-    lockFaceSince = 0;
+    lockLastDetectAt = Date.now();
     lockDetectTimer = setInterval(function(){
       if(!lockVisible || lockGranting || getLockStyle() !== "corredor") return;
       if(!video || video.readyState < 2 || !video.videoWidth) return;
       let result = null;
       try{ result = detector.detectForVideo(video, Date.now()); }catch(e){ return; }
+      const now = Date.now();
+      // Tempo desde a última leitura (limitado para a análise não pular
+      // se a aba travar ou voltar do segundo plano).
+      const dt = Math.min(500, Math.max(0, now - lockLastDetectAt));
+      lockLastDetectAt = now;
       const detections = (result && result.detections) || [];
       if(!detections.length){
-        lockFaceSince = 0;
         lockFaceData = null;
         if(box) box.style.display = "none";
         lockSetHudReadout("");
-        // Sem rosto por um tempo: dica clara, sem desistir do botão/PIN.
-        if(!lockHintShown && lockCameraStartedAt && Date.now() - lockCameraStartedAt > 6000){
-          lockHintShown = true;
+        if(!lockNoFaceSince) lockNoFaceSince = now;
+        // Rosto saiu no meio: a análise recua devagar (metade da
+        // velocidade), sem zerar — voltando o rosto, continua de onde parou.
+        if(lockScanMs > 0){
+          lockScanMs = Math.max(0, lockScanMs - dt * 0.5);
           stopLockStatusCycle();
-          lockSetStatus("PROCURANDO ROSTO...");
-          lockSetMsg(lockFallbackText("Aproxime o rosto da câmera, com boa luz, para desbloquear."));
+          lockSetStatus(lockScanMs > 0
+            ? "ROSTO PERDIDO — ANÁLISE PAUSADA " + lockScanProgress() + "%"
+            : "PROCURANDO ROSTO...");
         }
+        const semRosto = now - lockNoFaceSince;
+        if(semRosto >= LOCK_NO_FACE_FALLBACK_MS){
+          // ~20s sem rosto: botão DESBLOQUEAR reaparece como fallback,
+          // para ele nunca ficar preso fora.
+          if(!lockFallbackBtnShown){
+            lockFallbackBtnShown = true;
+            if(lockScanMs <= 0){
+              stopLockStatusCycle();
+              lockSetStatus("PROCURANDO ROSTO...");
+            }
+            lockSetMsg(lockFallbackText("Não encontrei seu rosto. Aproxime-se da câmera, com boa luz, para desbloquear."));
+          }
+        } else if(!lockHintShown && semRosto > 6000){
+          lockHintShown = true;
+          if(lockScanMs <= 0){
+            stopLockStatusCycle();
+            lockSetStatus("PROCURANDO ROSTO...");
+          }
+          lockSetMsg("Aproxime o rosto da câmera, com boa luz, para desbloquear.");
+        }
+        updateLockUnlockVisibility();
         return;
       }
       const det = detections[0];
@@ -2856,33 +2950,38 @@
       });
       const score = (det.categories && det.categories[0] && typeof det.categories[0].score === "number")
         ? det.categories[0].score : null;
-      lockFaceData = { left: left, top: top, w: w, h: h, keypoints: keypoints, score: score, at: Date.now() };
+      lockFaceData = { left: left, top: top, w: w, h: h, keypoints: keypoints, score: score, at: now };
       if(box){
         box.classList.remove("fallback");
         box.style.display = "none"; // a mira agora é desenhada no canvas de efeitos
       }
-      const now = Date.now();
-      if(!lockFaceSince){
-        lockFaceSince = now;
+      if(lockNoFaceSince || lockHintShown || lockFallbackBtnShown){
+        // Rosto (voltou a) aparecer: limpa dicas e tira o botão da tela.
+        lockNoFaceSince = 0;
+        lockHintShown = false;
+        lockFallbackBtnShown = false;
         stopLockStatusCycle();
         lockSetMsg("");
+        updateLockUnlockVisibility();
       }
-      const progress = Math.min(100, Math.round((now - lockFaceSince) / 1200 * 100));
-      lockSetStatus("ROSTO DETECTADO — ANALISANDO " + progress + "%");
+      // Escaneamento de ~10s: acumula só o tempo com o rosto presente.
+      lockScanMs += dt;
+      const progress = lockScanProgress();
+      lockSetStatus(lockScanPhase(progress) + " " + progress + "%");
       lockSetHudReadout(
         "ALVO X:" + Math.round(left) + " Y:" + Math.round(top)
         + "\nCAIXA " + Math.round(w) + "×" + Math.round(h)
         + (score !== null ? "\nCONFIANÇA " + Math.round(score * 100) + "%" : "")
         + "\nANÁLISE " + progress + "%"
       );
-      if(now - lockFaceSince >= 1200){
+      if(lockScanMs >= LOCK_SCAN_MS){
         grantLockAccess();
       }
     }, 140);
   }
   function stopLockDetection(){
     if(lockDetectTimer){ clearInterval(lockDetectTimer); lockDetectTimer = null; }
-    lockFaceSince = 0;
+    lockLastDetectAt = 0;
   }
   function stopLockCamera(){
     stopLockDetection();
@@ -2911,6 +3010,7 @@
   let lockFaceData = null;
   let lockCameraStartedAt = 0;
   let lockHintShown = false;
+  let lockFallbackBtnShown = false;
   let lockFxRaf = null;
   let lockFxParticles = [];
   let lockFxBurst = [];
@@ -3095,6 +3195,11 @@
     lockGranting = false;
     lockEnteredPin = "";
     lockFailures = 0;
+    lockScanMs = 0;
+    lockNoFaceSince = 0;
+    lockCameraFailed = false;
+    lockHintShown = false;
+    lockFallbackBtnShown = false;
     lockSetMsg("");
     applyIdentity();
     buildLockVisual(style);
@@ -3102,15 +3207,16 @@
     const hasPin = !!getLockPinHash();
     document.getElementById("lock-dots").className = hasPin ? "show" : "";
     document.getElementById("lock-keypad").className = hasPin ? "show" : "";
-    document.getElementById("lock-unlock-btn").className = hasPin ? "" : "show";
+    updateLockUnlockVisibility(); // Corredor: sem botão durante o escaneamento
     renderLockDots();
     startLockStatusCycle(lockStatusPhrases());
-    if(style === "corredor"){ startLockFx(); startLockCamera(); }
+    if(style === "corredor"){ startLockFx(); startLockCamera(); startLockWatch(); }
   }
   function hideLockScreen(){
     const screen = document.getElementById("lock-screen");
     lockVisible = false;
     stopLockStatusCycle();
+    stopLockWatch();
     if(lockTypeTimer){ clearInterval(lockTypeTimer); lockTypeTimer = null; }
     stopLockCamera(); // desliga os tracks: câmera nunca fica ligada após entrar
     stopLockFx();
@@ -3127,7 +3233,10 @@
     if(lockGranting) return;
     lockGranting = true;
     stopLockStatusCycle();
+    stopLockWatch();
     stopLockDetection();
+    const unlockBtnEl = document.getElementById("lock-unlock-btn");
+    if(unlockBtnEl) unlockBtnEl.className = "";
     lockSetStatus("ACESSO CONCEDIDO", "granted");
     lockSetMsg("");
     lockFxGrantBurst();
@@ -3170,10 +3279,14 @@
     });
     document.addEventListener("visibilitychange", function(){
       if(document.hidden){
-        if(lockVisible && getLockStyle() === "corredor"){ stopLockCamera(); stopLockFx(); }
+        if(lockVisible && getLockStyle() === "corredor"){ stopLockCamera(); stopLockFx(); stopLockWatch(); }
       } else if(lockVisible && !lockGranting && getLockStyle() === "corredor"){
+        lockNoFaceSince = 0; // tempo em segundo plano não conta como "sem rosto"
+        lockFallbackBtnShown = false;
+        updateLockUnlockVisibility();
         startLockFx();
         startLockCamera();
+        startLockWatch();
       }
     });
     // Teclado físico também digita o PIN (computador/notebook).

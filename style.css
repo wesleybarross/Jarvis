@@ -344,6 +344,7 @@
     #lock-screen.lock-glitch .lock-center,
     #lock-screen.lock-glitch #lock-video{animation:none;}
     #lock-face-box.fallback{animation:none;}
+    #lock-unlock-btn.show{animation:none;}
   }
   .lock-center{
     position:relative; z-index:4;
@@ -475,7 +476,7 @@
     box-shadow:0 0 28px color-mix(in srgb, var(--accent) 50%, transparent);
     transition:transform .15s ease, box-shadow .15s ease;
   }
-  #lock-unlock-btn.show{display:block;}
+  #lock-unlock-btn.show{display:block; animation:fadeIn .45s ease;}
   #lock-unlock-btn:hover{transform:translateY(-2px);}
   #lock-unlock-btn:active{transform:translateY(0);}
   #lock-msg{
