@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v1.9 · REBUILD</div>
+    <div class="boot-version">v2.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -96,6 +96,21 @@
         <input id="text-input" type="text" placeholder="ou digite e tecle Enter">
         <button id="text-send-btn">Enviar</button>
       </div>
+    </div>
+
+    <!-- ===== BRIEFING EM PARTES ===== -->
+    <div class="brain-panel briefing-panel" id="briefing-panel" style="display:none">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">☀️ BRIEFING</div>
+          <div class="brain-sub">falado por partes, com os cartões acompanhando — diga "bom dia" ou "resumo do dia"</div>
+        </div>
+        <div class="brain-right">
+          <span id="briefing-status" class="brain-count"></span>
+          <button id="briefing-close-btn" class="icon-btn" title="Fechar briefing">✕</button>
+        </div>
+      </div>
+      <div id="briefing-cards" class="briefing-cards"></div>
     </div>
 
     <!-- ===== SECOND BRAIN ===== -->
@@ -400,6 +415,6 @@
     </div>
   </div>
 
-<script src="app.js?v=1.9"></script>
+<script src="app.js?v=2.0"></script>
 </body>
 </html>

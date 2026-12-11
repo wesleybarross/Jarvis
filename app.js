@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "1.9"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "2.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -109,7 +109,7 @@
   let sessionMessages = [];
   let busy = false;
   let awaitingCommand = false;
-  let briefingMode = false; // true só na chamada em que o usuário pediu o resumo do dia
+  let briefingMode = false; // true só no comando em que o usuário pediu o resumo do dia (briefing em partes)
   let triageMode = false; // true só na chamada em que o usuário perguntou de e-mails/contas
   let selectedVoice = null;
   let recognition = null;
@@ -487,7 +487,8 @@
      numa fila e saem nos intervalos). Mover uma tarefa para "Executando"
      põe o agente para trabalhar de verdade via Gemini e salva o resultado
      no quadro. Sem Google conectado, a vigia de agenda/e-mail não roda;
-     sem chave do Gemini, não há briefing automático nem execução de tarefa.
+     sem chave do Gemini, não há execução de tarefa (o briefing em partes
+     é local e acontece mesmo sem chave).
      A vigia pausa com a aba oculta ou atrás da tela de desbloqueio. */
   const AUTO_ENABLED_KEY = "jarvis_auto_enabled";
   const AUTO_BRIEFING_TIME_KEY = "jarvis_auto_briefing_time";
@@ -625,12 +626,9 @@
     if(now < due || now.getTime() > due.getTime() + 4 * 3600000) return;
     try{ if(localStorage.getItem(AUTO_BRIEFING_DAY_KEY) === todayKey(now)) return; }catch(e){}
     if(busy || !userInteracted) return; // tenta de novo no próximo ciclo
-    let key = "";
-    try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
-    if(!key){
-      announce(capAddress() + ", o briefing automático está aguardando a chave do Gemini neste aparelho.", "briefing-nokey-" + todayKey(now));
-      return;
-    }
+    // O briefing em partes é montado localmente com os dados reais das
+    // fontes (clima/agenda/e-mails/notícias) — não precisa da chave do
+    // Gemini para acontecer.
     try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey(now)); }catch(e){}
     processCommand("Bom dia"); // mesmo briefing manual: nunca inventa dados
   }
@@ -1739,11 +1737,9 @@
     try{ hasKey = !!localStorage.getItem("gemini_key"); }catch(e){}
     const google = googleConnected();
     const hour = new Date().getHours();
-    // Briefing conforme o horário (precisa da chave do Gemini)
-    if(hasKey){
-      if(hour >= 5 && hour < 12) list.push({ label: "Bom dia", cmd: "Bom dia" });
-      else list.push({ label: "Resumo do dia", cmd: "Resumo do dia" });
-    }
+    // Briefing em partes conforme o horário (local, funciona sem chave)
+    if(hour >= 5 && hour < 12) list.push({ label: "Bom dia", cmd: "Bom dia" });
+    else list.push({ label: "Resumo do dia", cmd: "Resumo do dia" });
     // Comandos locais: funcionam mesmo sem chave
     list.push({ label: "Como está o trânsito", cmd: "Como está o trânsito" });
     list.push({ label: "Últimas notícias", cmd: "Últimas notícias" });
@@ -1922,7 +1918,7 @@
       gcInput.addEventListener("change", function(){
         const v = this.value.trim();
         try{ if(v){ localStorage.setItem(GOOGLE_CLIENT_KEY, v); } else { localStorage.removeItem(GOOGLE_CLIENT_KEY); } }catch(e){}
-        googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = "";
+        googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = ""; googleData = null;
         updateGoogleStatus();
       });
     }
@@ -1935,9 +1931,13 @@
     document.getElementById("orb-btn").addEventListener("click", armCommand);
     document.getElementById("mic-btn").addEventListener("click", armCommand);
     document.getElementById("briefing-btn").addEventListener("click", function(){ processCommand("Bom dia"); });
+    const briefingCloseBtn = document.getElementById("briefing-close-btn");
+    if(briefingCloseBtn) briefingCloseBtn.addEventListener("click", closeBriefingPanel);
     document.getElementById("stop-btn").addEventListener("click", function(){
+      cancelBriefing(); // para o avanço das partes/cartões do briefing na hora
       try{ speechSynthesis.cancel(); }catch(e){}
       stopCloudAudio();
+      stopGeminiAudio();
       clearAnnounceQueue(); // parar também cancela os avisos esperando a vez
       setState("idle");
       setBusy(false);
@@ -2312,10 +2312,16 @@
   function getGoogleVoice(){
     try{ return localStorage.getItem(GOOGLE_VOICE_KEY) || "pt-BR-Neural2-A"; }catch(e){ return "pt-BR-Neural2-A"; }
   }
-  function cloudSpeak(text){
+  // Fim de uma fala: com onDone (briefing em partes), quem chamou decide o
+  // próximo passo e mantém o busy; sem onDone, comportamento de sempre.
+  function finishSpeech(onDone){
+    if(typeof onDone === "function"){ onDone(); }
+    else setBusy(false);
+  }
+  function cloudSpeak(text, onDone){
     let key = "";
     try{ key = localStorage.getItem(GOOGLE_TTS_KEY) || ""; }catch(e){}
-    if(!key){ systemSpeak(text); return; }
+    if(!key){ systemSpeak(text, onDone); return; }
     setBusy(true);
     setState("speaking");
     const controller = new AbortController();
@@ -2340,22 +2346,24 @@
     .then(function(data){
       clearTimeout(timeoutId);
       const b64 = data && data.audioContent;
-      if(!b64){ systemSpeak(text); return; }
+      if(!b64){ systemSpeak(text, onDone); return; }
       const audio = new Audio("data:audio/mp3;base64," + b64);
       cloudAudio = audio;
-      audio.onended = function(){ cloudAudio = null; setBusy(false); };
-      audio.onerror = function(){ cloudAudio = null; systemSpeak(text); };
-      audio.play().catch(function(){ cloudAudio = null; systemSpeak(text); });
+      let done = false;
+      const finish = function(){ if(done) return; done = true; cloudAudio = null; finishSpeech(onDone); };
+      audio.onended = finish;
+      audio.onerror = function(){ if(done) return; done = true; cloudAudio = null; systemSpeak(text, onDone); };
+      audio.play().catch(function(){ if(done) return; done = true; cloudAudio = null; systemSpeak(text, onDone); });
     })
-    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text); });
+    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text, onDone); });
   }
 
-  function speak(text){
+  function speak(text, onDone){
     document.getElementById("resp-line").textContent = text;
     stopCloudAudio();
-    if(getTtsEngine() === "gemini"){ geminiSpeak(text); return; }
-    if(getTtsEngine() === "google"){ cloudSpeak(text); return; }
-    systemSpeak(text);
+    if(getTtsEngine() === "gemini"){ geminiSpeak(text, onDone); return; }
+    if(getTtsEngine() === "google"){ cloudSpeak(text, onDone); return; }
+    systemSpeak(text, onDone);
   }
 
   // Fala isolada (botão de teste): não mexe no estado do app e contorna o
@@ -2378,9 +2386,9 @@
     }
   }
 
-  function systemSpeak(text){
+  function systemSpeak(text, onDone){
     if(!("speechSynthesis" in window)){
-      setBusy(false);
+      finishSpeech(onDone);
       return;
     }
     const doSpeak = function(){
@@ -2388,8 +2396,10 @@
       u.lang = "pt-BR";
       u.rate = getSavedRate(); // ritmo salvo nas configurações
       if(selectedVoice) u.voice = selectedVoice;
-      u.onend = function(){ setBusy(false); };
-      u.onerror = function(){ setBusy(false); };
+      let done = false;
+      const finish = function(){ if(done) return; done = true; finishSpeech(onDone); };
+      u.onend = finish;
+      u.onerror = finish;
       setState("speaking");
       speechSynthesis.speak(u);
     };
@@ -3701,7 +3711,15 @@
     if(audioCtx.state === "suspended"){ audioCtx.resume().catch(function(){}); }
     return audioCtx;
   }
-  function playGeminiAudio(b64){
+  let geminiAudioSrc = null; // fonte do áudio do Gemini tocando agora (para o Interromper parar)
+  function stopGeminiAudio(){
+    if(geminiAudioSrc){
+      const src = geminiAudioSrc;
+      geminiAudioSrc = null;
+      try{ src.onended = null; src.stop(); }catch(e){}
+    }
+  }
+  function playGeminiAudio(b64, onDone){
     // O Gemini devolve PCM 16-bit mono 24kHz (às vezes com cabeçalho WAV).
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
@@ -3723,18 +3741,25 @@
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
+    geminiAudioSrc = src;
     let finished = false;
-    src.onended = function(){ if(finished) return; finished = true; setBusy(false); };
+    const finish = function(){
+      if(finished) return;
+      finished = true;
+      if(geminiAudioSrc === src) geminiAudioSrc = null;
+      finishSpeech(onDone);
+    };
+    src.onended = finish;
     src.start();
     // Segurança: se o áudio não terminar (contexto pausado), não trava o app.
     setTimeout(function(){
-      if(!finished){ finished = true; try{ src.stop(); }catch(e){} setBusy(false); }
+      if(!finished){ try{ src.stop(); }catch(e){} finish(); }
     }, (buf.duration + 2) * 1000);
   }
-  function geminiSpeak(text){
+  function geminiSpeak(text, onDone){
     let key = "";
     try{ key = localStorage.getItem("gemini_key") || ""; }catch(e){}
-    if(!key){ systemSpeak(text); return; }
+    if(!key){ systemSpeak(text, onDone); return; }
     setBusy(true);
     setState("speaking");
     const controller = new AbortController();
@@ -3765,11 +3790,11 @@
           if(p) b64 = p.inlineData.data;
         }
       }
-      if(!b64){ systemSpeak(text); return; }
-      try{ playGeminiAudio(b64); }
-      catch(e){ systemSpeak(text); }
+      if(!b64){ systemSpeak(text, onDone); return; }
+      try{ playGeminiAudio(b64, onDone); }
+      catch(e){ systemSpeak(text, onDone); }
     })
-    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text); });
+    .catch(function(){ clearTimeout(timeoutId); systemSpeak(text, onDone); });
   }
   function refreshGeminiVoiceList(){
     const sel = document.getElementById("settings-gemini-voice-select");
@@ -3813,6 +3838,7 @@
 
   /* ===================== CONTEXTO AO VIVO (clima + data/hora) ===================== */
   let liveWeather = ""; // texto do clima atual em São Paulo, atualizado a cada 10 min
+  let weatherData = null; // { temp, desc, humidity, wind, at } — forma estruturada p/ o briefing em partes
   const WEATHER_DESC = {
     0: "céu limpo", 1: "quase limpo", 2: "parcialmente nublado", 3: "nublado",
     45: "neblina", 48: "neblina com geada",
@@ -3830,17 +3856,23 @@
     try{
       const c = new AbortController();
       const t = setTimeout(function(){ c.abort(); }, 5000);
-      fetch("https://api.open-meteo.com/v1/forecast?latitude=-23.5505&longitude=-46.6333&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=America%2FSao_Paulo", { signal: c.signal })
+      return fetch("https://api.open-meteo.com/v1/forecast?latitude=-23.5505&longitude=-46.6333&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=America%2FSao_Paulo", { signal: c.signal })
         .then(function(r){ clearTimeout(t); return r.json(); })
         .then(function(d){
           const cur = d && d.current;
-          if(!cur) return;
+          if(!cur) return weatherData;
           const desc = WEATHER_DESC[cur.weather_code] || "tempo instável";
-          liveWeather = "Clima agora em São Paulo - SP: " + Math.round(cur.temperature_2m) + "°C, " + desc
-            + ", umidade " + cur.relative_humidity_2m + "%, vento " + Math.round(cur.wind_speed_10m) + " km/h.";
+          weatherData = {
+            temp: Math.round(cur.temperature_2m), desc: desc,
+            humidity: cur.relative_humidity_2m, wind: Math.round(cur.wind_speed_10m),
+            at: Date.now()
+          };
+          liveWeather = "Clima agora em São Paulo - SP: " + weatherData.temp + "°C, " + desc
+            + ", umidade " + weatherData.humidity + "%, vento " + weatherData.wind + " km/h.";
+          return weatherData;
         })
-        .catch(function(){ /* sem clima por enquanto; a resposta segue normal */ });
-    }catch(e){}
+        .catch(function(){ return weatherData; /* sem clima por enquanto; a resposta segue normal */ });
+    }catch(e){ return Promise.resolve(weatherData); }
   }
 
   let liveNews = ""; // manchetes recentes com resumo (Brasil/mundo), cache de 10 min — ver refreshNews no módulo de notícias
@@ -3857,6 +3889,7 @@
   let googleTokenExpiry = 0;
   let googleTokenClient = null;
   let liveGoogle = ""; // agenda + e-mails do dia, para o briefing e perguntas
+  let googleData = null; // forma estruturada p/ o briefing em partes: { events, unreadTotal, unread, bills, tasks, drive, at }
 
   function getGoogleClientId(){
     try{ return (localStorage.getItem(GOOGLE_CLIENT_KEY) || "").trim(); }catch(e){ return ""; }
@@ -3900,7 +3933,7 @@
             if(resp && resp.access_token){
               googleAccessToken = resp.access_token;
               googleTokenExpiry = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
-              liveGoogle = "";
+              liveGoogle = ""; googleData = null;
             }
             updateGoogleStatus();
           }
@@ -3915,7 +3948,7 @@
         google.accounts.oauth2.revoke(googleAccessToken, function(){});
       }
     }catch(e){}
-    googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = "";
+    googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = ""; googleData = null;
     updateGoogleStatus();
   }
   function googleFetch(path){
@@ -3940,7 +3973,9 @@
   // Uma linha de contexto por e-mail: assunto, remetente, data e trecho.
   // É com isso que o Gemini faz a triagem (o que precisa de atenção e
   // quais são contas/vencimentos, com valor e data se constarem).
-  function mailLine(d){
+  // Dados estruturados de um e-mail (assunto/remetente/data/trecho) —
+  // usados na linha de contexto e nas partes do briefing.
+  function mailInfo(d){
     if(!d) return null;
     const hs = (d.payload && d.payload.headers) || [];
     let subj = "", from = "";
@@ -3950,10 +3985,19 @@
     const ts = Number(d.internalDate);
     if(ts){
       const dt = new Date(ts);
-      if(!isNaN(dt.getTime())) when = " (" + ("0" + dt.getDate()).slice(-2) + "/" + ("0" + (dt.getMonth() + 1)).slice(-2) + ")";
+      if(!isNaN(dt.getTime())) when = ("0" + dt.getDate()).slice(-2) + "/" + ("0" + (dt.getMonth() + 1)).slice(-2);
     }
-    const snip = cleanSnippet(d.snippet);
-    return (subj || "Sem assunto").slice(0, 120) + (from ? " — de " + from : "") + when + (snip ? " — trecho: " + snip : "");
+    return {
+      subject: (subj || "Sem assunto").slice(0, 120),
+      from: from, when: when, snippet: cleanSnippet(d.snippet)
+    };
+  }
+  function mailLine(d){
+    const info = mailInfo(d);
+    if(!info) return null;
+    return info.subject + (info.from ? " — de " + info.from : "")
+      + (info.when ? " (" + info.when + ")" : "")
+      + (info.snippet ? " — trecho: " + info.snippet : "");
   }
   function fetchGoogleBriefing(){
     // Agenda de hoje + triagem de e-mails (não lidos + possíveis contas e
@@ -3979,7 +4023,20 @@
       }).catch(function(){ return null; })
     ]).then(function(results){
       const cal = results[0], mail = results[1], bills = results[2], drive = results[3], tasks = results[4];
+      // Forma estruturada (briefing em partes) montada junto do texto de
+      // contexto — mesmos dados reais, sem busca extra.
+      const data = { events: null, unreadTotal: null, unread: [], bills: [], tasks: [], drive: [], at: Date.now() };
       if(cal && cal.items){
+        data.events = cal.items.slice(0, 10).map(function(ev){
+          const st = ev.start || {};
+          let h = "dia todo", ts = 0;
+          if(st.dateTime){
+            const d = new Date(st.dateTime);
+            h = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+            ts = d.getTime();
+          }
+          return { time: h, title: ev.summary || "Compromisso sem título", ts: ts, allDay: !st.dateTime };
+        });
         if(!cal.items.length) parts.push("Agenda de hoje livre, sem compromissos.");
         else {
           const evs = cal.items.slice(0, 10).map(function(ev){
@@ -4006,6 +4063,9 @@
         if(m && m.id && !seen[m.id]){ seen[m.id] = true; ids.push(m.id); }
       });
       const finish = function(){
+        if(tasks && tasks.items) data.tasks = tasks.items.map(function(t){ return t.title; }).filter(Boolean);
+        if(drive && drive.files) data.drive = drive.files.map(function(f){ return f.name; }).filter(Boolean);
+        googleData = data;
         if(tasks && tasks.items && tasks.items.length){
           parts.push("Tarefas pendentes: " + tasks.items.map(function(t){ return t.title; }).join("; ") + ".");
         }
@@ -4014,7 +4074,7 @@
         }
         liveGoogle = parts.length ? "DADOS DO GOOGLE — " + parts.join(" ") : "";
       };
-      if(mail && !unreadMsgs.length) parts.push("Nenhum e-mail não lido.");
+      if(mail && !unreadMsgs.length){ parts.push("Nenhum e-mail não lido."); data.unreadTotal = 0; }
       if(!ids.length){ finish(); return; }
       const details = ids.map(function(id){
         return googleFetch("/gmail/v1/users/me/messages/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
@@ -4023,10 +4083,12 @@
         const byId = {};
         ds.forEach(function(d){ if(d && d.id) byId[d.id] = d; });
         if(unreadMsgs.length){
+          data.unread = unreadMsgs.map(function(m){ return mailInfo(byId[m.id]); }).filter(Boolean);
           const lines = unreadMsgs.map(function(m){ return mailLine(byId[m.id]); }).filter(Boolean);
           // resultSizeEstimate é a estimativa do total de não lidos;
           // nunca menor do que o que já foi buscado.
           const total = Math.max(Number(mail.resultSizeEstimate) || 0, unreadMsgs.length);
+          data.unreadTotal = total;
           if(lines.length){
             if(total > lines.length){
               parts.push("E-mails não lidos: cerca de " + total + " no total. Os " + lines.length + " mais recentes: " + lines.join("; ") + ".");
@@ -4036,6 +4098,11 @@
           }
         }
         if(billMsgs.length){
+          data.bills = billMsgs.map(function(m){
+            const info = mailInfo(byId[m.id]);
+            if(info) info.unread = !!unreadIds[m.id];
+            return info;
+          }).filter(Boolean);
           const lines = billMsgs.map(function(m){
             const line = mailLine(byId[m.id]);
             return line ? line + (unreadIds[m.id] ? " (não lido)" : "") : null;
@@ -4146,23 +4213,8 @@
       'PROTOCOLO DE MEMÓRIA VIVA: se o usuário revelar algo novo e duradouro sobre a vida dele (uma meta, um projeto, uma mudança de carreira, algo financeiro, de aprendizado, saúde ou relações), TERMINE sua resposta com uma linha no formato EXATO [[SAVE:area|titulo|texto]], onde area é uma destas: metas, trabalho, projetos, financas, aprendizado, saude, relacoes, meta. Se já existir uma nota com esse título, ela será atualizada; senão, uma nova nasce. Inclua essa linha APENAS quando houver algo realmente novo para guardar — não force isso em toda resposta.'
     ];
 
-    // MODO BRIEFING DA MANHÃ — resumo do dia falado, usando só o contexto
-    // ao vivo e o Second Brain. Com o Google conectado, inclui a triagem
-    // dos e-mails (o que precisa de atenção) e o alerta de contas e
-    // vencimentos. Nunca inventa agenda, e-mail, conta, valor ou data.
-    if(briefingMode){
-      briefingMode = false;
-      let brief = 'MODO BRIEFING DA MANHÃ — o usuário pediu o resumo do dia. Neste modo, ignore o limite de 2 a 5 frases e responda em até 10 frases curtas. Responda como um briefing matinal falado, nesta ordem: saudação breve com a data; clima de São Paulo agora, usando apenas os dados do CONTEXTO AO VIVO; se o contexto trouxer o tempo estimado do trajeto casa até o trabalho, mencione-o deixando claro que é uma estimativa sem trânsito ao vivo; ';
-      if(liveGoogle){
-        brief += 'os compromissos de hoje, usando apenas os DADOS DO GOOGLE; a triagem dos e-mails: diga quantos e-mails não lidos há no total, quantos deles precisam de atenção e por quê, nomeando o remetente e o assunto dos mais importantes (por exemplo cobranças, prazos, mensagens pessoais ou de trabalho), sem listar os e-mails comuns ou promocionais; se houver possíveis contas ou vencimentos nos dados, avise quais são, com valor e data de vencimento apenas quando constarem no assunto ou no trecho do e-mail; as tarefas pendentes, se houver; as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas, valores, datas de vencimento ou mensagens além dos dados informados.';
-      } else {
-        brief += 'as 3 notícias mais importantes do dia, uma frase curta cada; o foco do dia a partir do SECOND BRAIN, priorizando as áreas de metas, trabalho, projetos e aprendizado; encerre com uma frase curta de incentivo. Texto corrido, sem listas, sem markdown e sem emojis. NÃO invente compromissos, e-mails, contas ou mensagens: você não tem acesso à agenda nem ao e-mail do usuário — se ele perguntar por isso, diga com clareza que ainda não tem esse acesso.';
-      }
-      promptParts.push(brief);
-    }
-
-    // TRIAGEM DE E-MAILS — fora do briefing, quando a pergunta é sobre
-    // e-mails, contas ou vencimentos, responde com a mesma triagem,
+    // TRIAGEM DE E-MAILS — quando a pergunta é sobre e-mails, contas
+    // ou vencimentos, responde com a triagem,
     // usando só os dados buscados (sem inventar valor nem data).
     if(triageMode){
       triageMode = false;
@@ -4172,6 +4224,350 @@
     }
 
     return promptParts.join("\n\n");
+  }
+
+  /* ===================== BRIEFING EM PARTES (formato do vídeo) =====================
+     "Bom dia" / "Resumo do dia" falado por partes, em sequência, com um
+     cartão visual acendendo na tela conforme cada parte é falada:
+     abertura -> clima -> agenda -> e-mails -> contas -> trânsito ->
+     notícias -> tarefas/agentes -> foco -> fechamento.
+     As frases são montadas localmente a partir dos dados reais das fontes
+     já existentes (clima, Google, Waze/OSRM, notícias, quadro de agentes,
+     Second Brain) — sem textão do Gemini: a sincronia fala/cartão é exata,
+     nada é inventado e não gasta cota. Parte sem dado é omitida; sem
+     Google conectado, agenda/e-mails/contas viram uma única menção honesta.
+     Sem chave do Gemini o briefing acontece igual (só a voz cai para a do
+     sistema). Interromper para a fala e o avanço dos cartões na hora. */
+  let briefingRunId = 0;
+  let briefingActive = false;
+
+  function briefingGreeting(now){
+    const h = now.getHours();
+    if(h >= 5 && h < 12) return "Bom dia";
+    if(h >= 12 && h < 18) return "Boa tarde";
+    return "Boa noite";
+  }
+  function mailAttentionReason(info, isBill){
+    const hay = normalize(info.subject + " " + (info.snippet || ""));
+    if(isBill || /boleto|fatura|vencimento|cobranca|pagamento|vencid/.test(hay)) return "conta ou vencimento";
+    if(/entrevista|candidatura|processo seletivo/.test(hay)) return "processo seletivo";
+    if(/prazo|urgente|atraso/.test(hay)) return "prazo";
+    if(/reuniao/.test(hay)) return "reunião";
+    if(/banco|seguranca|alerta|bloqueio|senha/.test(hay)) return "banco ou segurança";
+    if(/entrega/.test(hay)) return "entrega";
+    return "";
+  }
+  // Valor/data de conta SÓ se constarem no assunto/trecho do e-mail.
+  function billAmountDate(info){
+    const hay = info.subject + " " + (info.snippet || "");
+    const amount = hay.match(/R\$\s*[\d.]+,\d{2}/);
+    const date = hay.match(/vence(?:\s+em|\s+dia)?\s+(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/i)
+      || hay.match(/vencimento[:\s]+(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/i)
+      || hay.match(/\b(\d{2}\/\d{2}\/\d{4})\b/);
+    return { amount: amount ? amount[0].replace(/\s+/, " ") : "", date: date ? date[1] : "" };
+  }
+  function shortText(s, max){
+    s = String(s || "").replace(/\s+/g, " ").trim();
+    if(s.length <= max) return s;
+    const cut = s.slice(0, max);
+    const dot = cut.lastIndexOf(". ");
+    return (dot > 40 ? cut.slice(0, dot + 1) : cut.trim() + "…");
+  }
+
+  // Monta as partes do briefing: [{ id, title, icon, speech, lines }]
+  // lines = linhas do cartão (dado real resumido); speech = frase falada.
+  function buildBriefingParts(){
+    const now = new Date();
+    const parts = [];
+    const dateStr = now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+    parts.push({
+      id: "abertura", title: "Briefing", icon: "☀️",
+      speech: briefingGreeting(now) + ", " + CONFIG.address + ". Hoje é " + dateStr + ".",
+      lines: [dateStr.charAt(0).toUpperCase() + dateStr.slice(1),
+        "Agora são " + now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })]
+    });
+
+    // Clima (Open-Meteo, São Paulo)
+    if(weatherData){
+      parts.push({
+        id: "clima", title: "Clima", icon: "🌤️",
+        speech: "Em São Paulo, " + weatherData.temp + " graus, " + weatherData.desc
+          + ", umidade de " + weatherData.humidity + " por cento.",
+        lines: [weatherData.temp + "°C · " + weatherData.desc,
+          "Umidade " + weatherData.humidity + "% · vento " + weatherData.wind + " km/h"]
+      });
+    }
+
+    // Agenda + e-mails + contas (Google) — ou uma menção honesta sem ele.
+    const gFresh = googleData && (Date.now() - googleData.at < 15 * 60000);
+    if(googleConnected() && gFresh){
+      if(googleData.events){
+        const evs = googleData.events;
+        const future = evs.filter(function(e){ return !e.allDay && e.ts > now.getTime(); });
+        const allDay = evs.filter(function(e){ return e.allDay; });
+        let speech;
+        if(!evs.length){
+          speech = "Sua agenda de hoje está livre, sem compromissos.";
+        } else if(future.length){
+          speech = "Sua agenda está livre até às " + future[0].time + ", quando você tem " + future[0].title + ".";
+          if(future.length > 1){
+            speech += " Depois, " + future.slice(1, 3).map(function(e){
+              return "às " + e.time + ", " + e.title;
+            }).join(" e ") + ".";
+          }
+          if(allDay.length) speech += " E compromisso de dia todo: " + allDay.map(function(e){ return e.title; }).join(", ") + ".";
+        } else {
+          speech = "Na agenda de hoje, " + evs.length + (evs.length === 1 ? " compromisso" : " compromissos")
+            + ", sem nada mais pela frente.";
+        }
+        parts.push({
+          id: "agenda", title: "Agenda", icon: "📅", speech: speech,
+          lines: evs.length
+            ? evs.slice(0, 6).map(function(e){ return e.time + " · " + e.title; })
+            : ["Livre hoje, sem compromissos"]
+        });
+      }
+      if(googleData.unreadTotal !== null && googleData.unreadTotal !== undefined){
+        const billKeys = {};
+        googleData.bills.forEach(function(b){ billKeys[normalize(b.subject + "|" + b.from)] = true; });
+        const attention = [];
+        googleData.unread.forEach(function(m){
+          const isBill = !!billKeys[normalize(m.subject + "|" + m.from)];
+          const reason = mailAttentionReason(m, isBill);
+          if(reason) attention.push({ info: m, reason: reason });
+        });
+        const total = googleData.unreadTotal;
+        let speech, lines;
+        if(total === 0){
+          speech = "Nenhum e-mail não lido esperando por você.";
+          lines = ["Caixa de entrada em dia"];
+        } else {
+          speech = "Você tem " + total + (total === 1 ? " e-mail não lido" : " e-mails não lidos");
+          if(attention.length){
+            const scope = total > googleData.unread.length ? "Entre os mais recentes, " : "";
+            speech += ". " + scope + attention.length
+              + (attention.length === 1 ? " precisa de atenção: " : " precisam de atenção: ")
+              + attention.slice(0, 3).map(function(a){
+                  return a.info.subject + (a.info.from ? ", de " + a.info.from : "") + " (" + a.reason + ")";
+                }).join("; ") + ".";
+          } else {
+            speech += ", e nenhum deles parece urgente na triagem.";
+          }
+          lines = [total + (total === 1 ? " não lido" : " não lidos")
+            + (attention.length ? " · " + attention.length + " pede" + (attention.length === 1 ? "" : "m") + " atenção" : " · nada urgente na triagem")]
+            .concat((attention.length ? attention.map(function(a){ return a.info; }) : googleData.unread)
+              .slice(0, 3).map(function(m){ return m.subject + (m.from ? " — " + m.from : ""); }));
+        }
+        parts.push({ id: "emails", title: "E-mails", icon: "✉️", speech: speech, lines: lines });
+      }
+      if(googleData.bills.length){
+        const top = googleData.bills.slice(0, 3);
+        parts.push({
+          id: "contas", title: "Contas", icon: "🧾",
+          speech: "Nas contas e vencimentos recentes: " + top.map(function(b){
+            const ad = billAmountDate(b);
+            return b.subject + (b.from ? ", de " + b.from : "")
+              + (ad.amount ? ", " + ad.amount : "")
+              + (ad.date ? ", vencimento em " + ad.date : "");
+          }).join("; ") + ".",
+          lines: top.map(function(b){
+            const ad = billAmountDate(b);
+            return b.subject + (ad.amount ? " · " + ad.amount : "")
+              + (ad.date ? " · vence " + ad.date : "")
+              + (b.unread ? " · não lido" : "");
+          })
+        });
+      }
+    } else {
+      parts.push({
+        id: "google", title: "Agenda e e-mails", icon: "📅",
+        speech: googleConnected()
+          ? "Não consegui ler sua agenda e seus e-mails agora, " + CONFIG.address + "."
+          : "Agenda e e-mails ficam de fora desta vez, " + CONFIG.address + ": o Google não está conectado nesta sessão.",
+        lines: [googleConnected()
+          ? "Não consegui ler agenda e e-mails agora"
+          : "Google não conectado nesta sessão"]
+      });
+    }
+
+    // Trânsito estimado (só com endereços cadastrados e estimativa fresca)
+    if(routeConfigured()){
+      const route = routeState || loadRouteCache();
+      if(route && Date.now() - route.at < 30 * 60000){
+        parts.push({
+          id: "transito", title: "Trânsito", icon: "🚗",
+          speech: "De casa até o trabalho, cerca de " + route.minutes + " minutos, "
+            + routeKmText(route.km) + " quilômetros. É uma estimativa sem trânsito ao vivo; o mapa do Waze, na seção Trânsito, mostra a condição real.",
+          lines: ["Casa → Trabalho: ~" + route.minutes + " min (" + routeKmText(route.km) + " km)",
+            "Estimativa sem trânsito ao vivo — condição real no mapa do Waze"]
+        });
+      }
+    }
+
+    // Notícias (3 manchetes com fonte)
+    if(newsItems.length){
+      const top = newsItems.slice(0, 3);
+      parts.push({
+        id: "noticias", title: "Notícias", icon: "📰",
+        speech: "No radar de notícias: " + top.map(function(n, i){
+          return (i + 1) + ", " + n.title + (n.source ? ", segundo " + n.source : "");
+        }).join(". ") + ".",
+        lines: top.map(function(n){
+          return n.title + (n.source ? " — " + n.source : "") + (n.at ? " · " + relativeTime(n.at) : "");
+        })
+      });
+    }
+
+    // Tarefas e agentes (+ tarefas do Google, se houver)
+    const exec = tasksByStatus("executando"), fila = tasksByStatus("fila");
+    const gTasks = (googleConnected() && gFresh) ? googleData.tasks : [];
+    if(exec.length || fila.length || gTasks.length){
+      let speech = "No quadro de agentes: " + exec.length + " executando e " + fila.length + " na fila.";
+      if(exec.length) speech += " Trabalhando agora: " + exec.slice(0, 2).map(function(t){
+        return t.title + ", com o agente " + agentLabel(t.agent);
+      }).join("; ") + ".";
+      else if(fila.length) speech += " A próxima da fila é " + fila[0].title + ".";
+      if(gTasks.length) speech += " Nas suas tarefas: " + gTasks.slice(0, 3).join("; ") + ".";
+      parts.push({
+        id: "tarefas", title: "Tarefas e agentes", icon: "🛰️", speech: speech,
+        lines: [exec.length + " executando · " + fila.length + " na fila"]
+          .concat(exec.slice(0, 2).map(function(t){ return "Executando: " + t.title + " (" + agentLabel(t.agent) + ")"; }))
+          .concat(fila.slice(0, 2).map(function(t){ return "Na fila: " + t.title + " (" + agentLabel(t.agent) + ")"; }))
+          .concat(gTasks.slice(0, 2).map(function(t){ return "Tarefa: " + t; }))
+      });
+    }
+
+    // Foco do Second Brain
+    let focus = notesState.find(function(n){ return normalize(n.title).indexOf("foco") !== -1; });
+    if(!focus){
+      const order = ["metas", "trabalho", "projetos", "aprendizado"];
+      for(let i = 0; i < order.length && !focus; i++){
+        focus = notesState.find(function(n){ return n.area === order[i]; });
+      }
+    }
+    if(focus){
+      parts.push({
+        id: "foco", title: "Foco do dia", icon: "🎯",
+        speech: "Seu foco registrado: " + shortText(focus.body || focus.title, 180),
+        lines: [focus.title, shortText(focus.body, 160)]
+      });
+    }
+
+    const h = now.getHours();
+    parts.push({
+      id: "fechamento", title: "Fechamento", icon: "☀️",
+      speech: (h >= 5 && h < 12 ? "Tenha um excelente dia, " : h < 18 ? "Tenha uma excelente tarde, " : "Tenha uma boa noite, ")
+        + CONFIG.address + ". Estou por aqui para o que precisar.",
+      lines: []
+    });
+    return parts;
+  }
+
+  function renderBriefingPanel(parts){
+    const panel = document.getElementById("briefing-panel");
+    const cards = document.getElementById("briefing-cards");
+    if(!panel || !cards) return;
+    panel.style.display = "block";
+    cards.innerHTML = parts.filter(function(p){ return p.lines.length; }).map(function(p){
+      return '<div class="briefing-card" id="briefing-card-' + p.id + '">'
+        + '<div class="briefing-card-head"><span>' + p.icon + " " + esc(p.title) + '</span>'
+        + '<span class="briefing-card-check">✓</span></div>'
+        + p.lines.map(function(l){ return '<div class="briefing-card-line">' + esc(l) + "</div>"; }).join("")
+        + "</div>";
+    }).join("");
+  }
+  function setBriefingStatus(text){
+    const el = document.getElementById("briefing-status");
+    if(el) el.textContent = text;
+  }
+  function highlightBriefingCard(id){
+    const cards = document.querySelectorAll(".briefing-card");
+    cards.forEach(function(c){ c.classList.remove("active"); });
+    if(!id) return;
+    const card = document.getElementById("briefing-card-" + id);
+    if(card){
+      card.classList.add("active");
+      card.classList.remove("pending");
+      try{ card.scrollIntoView({ behavior: "smooth", block: "nearest" }); }catch(e){}
+    }
+  }
+  function markBriefingCardDone(id){
+    const card = document.getElementById("briefing-card-" + id);
+    if(card){ card.classList.remove("active"); card.classList.add("done"); }
+  }
+  // Interromper: para o avanço das partes/cartões na hora (a fala em si é
+  // parada pelo botão Interromper; callbacks atrasados são ignorados pelo id).
+  function cancelBriefing(){
+    if(!briefingActive) return;
+    briefingActive = false;
+    briefingRunId++;
+    highlightBriefingCard(null);
+    setBriefingStatus("interrompido");
+  }
+  function closeBriefingPanel(){
+    const panel = document.getElementById("briefing-panel");
+    if(briefingActive){
+      cancelBriefing();
+      try{ speechSynthesis.cancel(); }catch(e){}
+      stopCloudAudio();
+      stopGeminiAudio();
+      setState("idle");
+      setBusy(false);
+    }
+    if(panel) panel.style.display = "none";
+  }
+
+  function startBriefing(text){
+    const runId = ++briefingRunId;
+    briefingActive = true;
+    // Um briefing novo substitui qualquer fala em andamento.
+    try{ speechSynthesis.cancel(); }catch(e){}
+    stopCloudAudio();
+    stopGeminiAudio();
+    clearAnnounceQueue();
+    setBusy(true);
+    setState("thinking");
+    document.getElementById("resp-line").textContent = "Preparando seu briefing, " + CONFIG.address + "…";
+    const panel = document.getElementById("briefing-panel");
+    if(panel) panel.style.display = "block";
+    const cards = document.getElementById("briefing-cards");
+    if(cards) cards.innerHTML = '<div class="briefing-loading">Reunindo clima, agenda, e-mails, trânsito e notícias…</div>';
+    setBriefingStatus("preparando…");
+    if(panel) try{ panel.scrollIntoView({ behavior: "smooth", block: "start" }); }catch(e){}
+
+    // Buscas existentes, em paralelo e com os caches de sempre — sem
+    // chamadas duplicadas e sem travar se uma fonte falhar.
+    const jobs = [refreshWeather(), refreshNews(false)];
+    if(googleConnected()) jobs.push(fetchGoogleBriefing());
+    if(routeConfigured()) jobs.push(ensureRoute(false));
+
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){}); })).then(function(){
+      if(runId !== briefingRunId) return; // interrompido/substituído enquanto buscava
+      const parts = buildBriefingParts();
+      renderBriefingPanel(parts);
+      sessionMessages.push({ role: "user", content: text });
+      sessionMessages.push({ role: "assistant", content: parts.map(function(p){ return p.speech; }).join(" ") });
+      const speakPart = function(i){
+        if(runId !== briefingRunId) return;
+        if(i >= parts.length){
+          briefingActive = false;
+          highlightBriefingCard(null);
+          setBriefingStatus("concluído");
+          setBusy(false); // libera avisos esperando e a escuta
+          return;
+        }
+        const part = parts[i];
+        setBriefingStatus("parte " + (i + 1) + " de " + parts.length + " · " + part.title);
+        highlightBriefingCard(part.lines.length ? part.id : null);
+        setState("speaking");
+        speak(part.speech, function(){
+          if(runId !== briefingRunId) return;
+          markBriefingCardDone(part.id);
+          setTimeout(function(){ speakPart(i + 1); }, 350); // respiro entre as partes
+        });
+      };
+      speakPart(0);
+    });
   }
 
   function processCommand(text){
@@ -4187,24 +4583,26 @@
       || normCmd.indexOf("briefing") !== -1
       || normCmd.indexOf("como esta meu dia") !== -1;
     if(briefingMode){
+      briefingMode = false;
       try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
+      startBriefing(text); // formato do vídeo: partes faladas + cartões sincronizados
+      return;
     }
 
     // "O que você está pensando" é local (último pensamento registrado).
-    if(handleBrainCommand(text)){ briefingMode = false; triageMode = false; return; }
+    if(handleBrainCommand(text)){ triageMode = false; return; }
 
     // Comandos do quadro de agentes são resolvidos localmente,
     // mesmo sem chave do Gemini.
-    if(handleAgentCommand(text)){ briefingMode = false; triageMode = false; return; }
+    if(handleAgentCommand(text)){ triageMode = false; return; }
 
     // Trânsito e notícias também são locais (mapa ao vivo / manchetes da
     // fonte), mesmo sem chave do Gemini — nunca inventam condição/manchete.
-    if(!briefingMode && handleTrafficCommand(text)){ triageMode = false; return; }
-    if(!briefingMode && handleNewsCommand(text)){ triageMode = false; return; }
+    if(handleTrafficCommand(text)){ triageMode = false; return; }
+    if(handleNewsCommand(text)){ triageMode = false; return; }
 
     const key = localStorage.getItem("gemini_key");
     if(!key){
-      briefingMode = false;
       triageMode = false;
       setBusy(true);
       setState("thinking");
@@ -4221,13 +4619,12 @@
     const normCmd2 = normalize(text);
     // Pergunta sobre e-mails/contas/vencimentos: busca os dados e pede a
     // triagem na resposta (mesmo builder do briefing).
-    triageMode = !briefingMode && (
+    triageMode = (
       normCmd2.indexOf("email") !== -1 || normCmd2.indexOf("e-mail") !== -1
       || normCmd2.indexOf("boleto") !== -1 || normCmd2.indexOf("fatura") !== -1
       || normCmd2.indexOf("vencimento") !== -1 || normCmd2.indexOf("cobranca") !== -1
       || normCmd2.indexOf("contas a pagar") !== -1 || normCmd2.indexOf("minhas contas") !== -1);
-    const needsGoogle = briefingMode
-      || triageMode
+    const needsGoogle = triageMode
       || normCmd2.indexOf("agenda") !== -1 || normCmd2.indexOf("compromisso") !== -1
       || normCmd2.indexOf("reuniao") !== -1
       || normCmd2.indexOf("arquivo") !== -1 || normCmd2.indexOf("drive") !== -1
@@ -4246,10 +4643,6 @@
     if(contactQuery && googleConnected()) jobs.push(fetchContacts(contactQuery));
     if(needsMarket) jobs.push(fetchMarket());
     if(needsHN) jobs.push(fetchHackerNews());
-    // Briefing com trajeto cadastrado: busca a estimativa (cache de 30 min)
-    // antes de responder, para ela mencionar na fala da manhã.
-    if(briefingMode && routeConfigured()) jobs.push(ensureRoute(false));
-    if(briefingMode) jobs.push(refreshNews(false)); // manchetes frescas no briefing
     if(jobs.length){
       Promise.all(jobs).then(function(){ callGemini(key); });
     } else {
@@ -4258,10 +4651,6 @@
   }
 
   function callGemini(key){
-    // O briefing é mais longo (triagem + contas + notícias): captura o
-    // modo antes de buildSystemPrompt consumir a flag, para dar mais
-    // espaço de saída só nessa chamada e não cortar a fala no meio.
-    const isBriefing = briefingMode;
     const systemPrompt = buildSystemPrompt();
 
     // Mantém o histórico enxuto: no máximo as últimas 10 trocas (20 mensagens),
@@ -4295,7 +4684,7 @@
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: contents,
-        generationConfig: { temperature: 0.3, maxOutputTokens: isBriefing ? 1100 : 800 }
+        generationConfig: { temperature: 0.3, maxOutputTokens: 800 }
       }),
       signal: controller.signal
     })
