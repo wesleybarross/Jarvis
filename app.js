@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.7"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "3.9"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -64,13 +64,182 @@
     appId: "1:862614255378:web:aab0d87cf9e7d17fd225cb"
   };
 
-  let db = null; // Firestore, quando o SDK carregar e a nuvem responder
+  // v3.9 — A nuvem só abre com a conta Google conectada (Firebase Auth, popup
+  // do Google). Sem login, `db` fica nulo e a Jarvis usa só o cache do aparelho:
+  // todas as funções de nuvem já checam `if(!db)`. A sessão fica salva no
+  // aparelho e volta sozinha. O e-mail que pode entrar é controlado pelas
+  // regras do Firestore (não por este código).
+  let db = null; // Firestore: só existe com a conta conectada
+  let dbInstance = null;
+  let authObj = null;
+  let cloudUser = null;
+  let authResolved = false; // true depois que o Firebase informou se há sessão
   try{
     if(window.firebase && FIREBASE_CONFIG.apiKey){
       firebase.initializeApp(FIREBASE_CONFIG);
-      db = firebase.firestore();
+      if(firebase.auth){ authObj = firebase.auth(); }
     }
-  }catch(e){ db = null; }
+  }catch(e){ authObj = null; }
+
+  function cloudAuthMessage(text){
+    const el = document.getElementById("cloud-auth-msg");
+    if(el) el.textContent = text || "";
+  }
+  function friendlyAuthError(e){
+    const code = (e && e.code) || "";
+    if(code === "auth/popup-blocked") return "O navegador bloqueou a janela de login. Permita pop-ups para este site e tente de novo.";
+    if(code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") return "Login cancelado.";
+    if(code === "auth/unauthorized-domain") return "Este endereço ainda não está autorizado no Firebase.";
+    if(code === "auth/network-request-failed") return "Sem conexão. Tente de novo quando estiver online.";
+    return "Não foi possível entrar" + (code ? " (" + code + ")" : "") + ".";
+  }
+  function updateCloudAccountUI(){
+    const st = document.getElementById("cloud-account-status");
+    const inBtn = document.getElementById("cloud-login-btn");
+    const outBtn = document.getElementById("cloud-logout-btn");
+    if(!authObj){
+      if(st){ st.textContent = "Login indisponível: o Firebase não carregou."; st.style.color = "#ff5547"; }
+      if(inBtn) inBtn.style.display = "none";
+      if(outBtn) outBtn.style.display = "none";
+      return;
+    }
+    if(st){
+      if(cloudUser){ st.textContent = "Conectada como " + (cloudUser.email || "conta Google"); st.style.color = "#10b981"; }
+      else { st.textContent = authResolved ? "Não conectada. Sem login, a Jarvis usa só o cache deste aparelho." : "Verificando a conta…"; st.style.color = "#8a90a6"; }
+    }
+    if(inBtn) inBtn.style.display = cloudUser ? "none" : "";
+    if(outBtn) outBtn.style.display = cloudUser ? "" : "none";
+  }
+  // Conta conectada depois da abertura: carrega tudo da nuvem agora. Se o app
+  // ainda não abriu, o initApp() carrega normalmente (o `db` já existe).
+  function cloudSyncAll(){
+    cloudLoadAgents();
+    cloudLoadBrain();
+    cloudLoadReminders();
+    genericCloudLoad(ROUTINES_DOC_ID, routinesState, persistRoutines);
+    genericCloudLoad(SHOPPING_DOC_ID, shoppingState, persistShopping);
+    cloudLoadNotes();
+    cloudLoadSettings();
+  }
+  function onCloudAuth(user){
+    authResolved = true;
+    cloudUser = user || null;
+    if(cloudUser){
+      if(!dbInstance){ try{ dbInstance = firebase.firestore(); }catch(e){ dbInstance = null; } }
+      db = dbInstance;
+      setCloudStatus(db ? "saving" : "off");
+      cloudAuthMessage("");
+      if(db && appInitialized){ cloudSyncAll(); }
+    } else {
+      db = null;
+      setCloudStatus("off");
+    }
+    updateCloudAccountUI();
+  }
+  function flashCloudChip(text){
+    const el = document.getElementById("cloud-status");
+    if(!el) return;
+    el.textContent = text;
+    setTimeout(function(){ setCloudStatus("off"); }, 5000);
+  }
+  function startCloudLogin(){
+    if(!authObj){ cloudAuthMessage("Login indisponível: o Firebase não carregou."); return; }
+    cloudAuthMessage("Abrindo o login do Google…");
+    authObj.signInWithPopup(new firebase.auth.GoogleAuthProvider())
+      .then(function(){ cloudAuthMessage(""); })
+      .catch(function(e){
+        cloudAuthMessage(friendlyAuthError(e));
+        flashCloudChip("☁️ login não concluído");
+      });
+  }
+  function cloudLogout(){
+    if(!authObj) return;
+    authObj.signOut()
+      .then(function(){ cloudAuthMessage("Sessão encerrada. A Jarvis usa só o cache deste aparelho."); })
+      .catch(function(){ cloudAuthMessage("Não foi possível sair agora."); });
+  }
+  if(authObj){ try{ authObj.onAuthStateChanged(onCloudAuth); }catch(e){} }
+
+  /* ---------- Backup (JSON) ---------- */
+  // Baixa um arquivo com os documentos da nuvem (se a conta estiver conectada)
+  // e a cópia deste aparelho. Chaves de API, token do Google e PINs nunca entram.
+  function jsonSafe(v){
+    if(v && typeof v.toDate === "function"){ try{ return v.toDate().toISOString(); }catch(e){} }
+    if(Array.isArray(v)) return v.map(jsonSafe);
+    if(v && typeof v === "object"){
+      const o = {};
+      Object.keys(v).forEach(function(k){ o[k] = jsonSafe(v[k]); });
+      return o;
+    }
+    return v;
+  }
+  function localBackupSnapshot(){
+    const keys = ["jarvis_notes", AGENTS_LS_KEY, REMINDERS_LS_KEY, ROUTINES_LS_KEY, SHOPPING_LS_KEY, BRAIN_STATE_KEY];
+    const out = {};
+    keys.forEach(function(k){
+      try{
+        const raw = localStorage.getItem(k);
+        if(raw === null) return;
+        try{ out[k] = JSON.parse(raw); }catch(e){ out[k] = raw; }
+      }catch(e){}
+    });
+    return out;
+  }
+  function downloadJson(obj, filename){
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function(){ document.body.removeChild(a); URL.revokeObjectURL(url); }, 60000);
+  }
+  function backupFileName(){
+    const d = new Date();
+    const p = function(n){ return (n < 10 ? "0" : "") + n; };
+    return "jarvis-backup-" + d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + ".json";
+  }
+  function exportBackup(){
+    const msg = document.getElementById("cloud-backup-status");
+    const say = function(text, bad){
+      if(!msg) return;
+      msg.textContent = text;
+      msg.style.color = bad ? "#ff5547" : "#10b981";
+    };
+    const finish = function(cloudDocs){
+      downloadJson({
+        app: "Jarvis",
+        versao: APP_VERSION,
+        geradoEm: new Date().toISOString(),
+        origem: cloudDocs ? "nuvem + cópia do aparelho" : "somente cópia do aparelho",
+        colecao: "jarvis_notes",
+        documentosNuvem: cloudDocs || null,
+        copiaLocal: localBackupSnapshot()
+      }, backupFileName());
+      say(cloudDocs
+        ? "Backup baixado: " + Object.keys(cloudDocs).length + " documentos da nuvem + cópia deste aparelho."
+        : "Backup baixado só com a cópia deste aparelho. Entre com o Google para incluir a nuvem.");
+    };
+    if(!db){ finish(null); return; }
+    say("Lendo a nuvem…");
+    db.collection("jarvis_notes").get().then(function(snap){
+      const docs = {};
+      snap.forEach(function(d){ docs[d.id] = jsonSafe(d.data()); });
+      finish(docs);
+    }).catch(function(){ say("Não consegui ler a nuvem. Nenhum arquivo foi baixado.", true); });
+  }
+  function initCloudUI(){
+    const loginBtn = document.getElementById("cloud-login-btn");
+    const logoutBtn = document.getElementById("cloud-logout-btn");
+    const backupBtn = document.getElementById("cloud-backup-btn");
+    const chip = document.getElementById("cloud-status");
+    if(loginBtn) loginBtn.addEventListener("click", startCloudLogin);
+    if(logoutBtn) logoutBtn.addEventListener("click", cloudLogout);
+    if(backupBtn) backupBtn.addEventListener("click", exportBackup);
+    if(chip) chip.addEventListener("click", function(){ if(authObj && authResolved && !cloudUser) startCloudLogin(); });
+    updateCloudAccountUI();
+  }
 
   // As regras do Firestore liberam só a coleção jarvis_notes, por isso as
   // configurações ficam guardadas lá dentro, num documento reservado
@@ -132,8 +301,21 @@
   function setCloudStatus(s){
     const el = document.getElementById("cloud-status");
     if(!el) return;
+    // v3.9: sem conta conectada, "off" vira convite para entrar (o chip é tocável)
+    if(s === "off" && authObj && !cloudUser){ s = "login"; }
+    el.style.cursor = "";
+    el.title = "";
     if(s === "ok"){ el.textContent = "☁️ nuvem OK"; el.style.color = "#10b981"; }
     else if(s === "off"){ el.textContent = "☁️ nuvem off"; el.style.color = "#ff5547"; }
+    else if(s === "login"){
+      if(!authResolved){ el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
+      else {
+        el.textContent = "☁️ entrar na nuvem";
+        el.style.color = "#ffc857";
+        el.style.cursor = "pointer";
+        el.title = "Entrar com o Google para sincronizar";
+      }
+    }
     else { el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
   }
 
@@ -4308,6 +4490,7 @@
       });
     });
     applyAdminMode();
+    initCloudUI(); // login Google da nuvem, chip e backup (v3.9)
 
     initVoices();
     initRecognition();
@@ -4658,28 +4841,64 @@
   function closeAdminModal(){
     document.getElementById("admin-modal").style.display = "none";
   }
+  // O PIN de admin é guardado como hash SHA-256 com sal ("h1:" + hex), não em
+  // texto puro. PINs antigos (4 dígitos puros) continuam valendo e são
+  // convertidos para hash no primeiro acesso correto. Sem crypto.subtle
+  // (contexto inseguro), cai no formato antigo para ninguém ficar trancado.
+  const ADMIN_HASH_PREFIX = "h1:";
+  const adminFails = { count: 0, until: 0 };
+  function hashAdminPin(pin){
+    try{
+      if(window.crypto && crypto.subtle && window.TextEncoder){
+        return crypto.subtle.digest("SHA-256", new TextEncoder().encode("jarvis-admin:" + pin)).then(function(buf){
+          return ADMIN_HASH_PREFIX + Array.from(new Uint8Array(buf)).map(function(b){
+            return ("0" + b.toString(16)).slice(-2);
+          }).join("");
+        });
+      }
+    }catch(e){}
+    return Promise.resolve(pin);
+  }
+  function enterAdmin(){
+    adminFails.count = 0;
+    isAdmin = true;
+    applyAdminMode();
+    closeAdminModal();
+  }
   function confirmAdminPin(){
     const input = document.getElementById("admin-pin-input");
     const pin = input.value.trim();
     const msg = document.getElementById("admin-msg");
     if(!/^\d{4}$/.test(pin)){ msg.textContent = "O PIN precisa ter 4 dígitos."; return; }
+    const wait = Math.ceil((adminFails.until - Date.now()) / 1000);
+    if(wait > 0){ msg.textContent = "Muitas tentativas. Aguarde " + wait + "s."; input.value = ""; return; }
     const saved = localStorage.getItem(ADMIN_PIN_KEY);
-    if(!saved){
-      localStorage.setItem(ADMIN_PIN_KEY, pin);
-      isAdmin = true;
-      applyAdminMode();
-      closeAdminModal();
-      return;
-    }
-    if(pin === saved){
-      isAdmin = true;
-      applyAdminMode();
-      closeAdminModal();
-    } else {
-      msg.textContent = "PIN incorreto, tente de novo.";
-      input.value = "";
-      input.focus();
-    }
+    hashAdminPin(pin).then(function(hash){
+      if(!saved){
+        try{ localStorage.setItem(ADMIN_PIN_KEY, hash); }catch(e){}
+        enterAdmin();
+        return;
+      }
+      const ok = saved.indexOf(ADMIN_HASH_PREFIX) === 0 ? hash === saved : pin === saved;
+      if(ok){
+        // migra PIN antigo (texto puro) para hash
+        if(saved.indexOf(ADMIN_HASH_PREFIX) !== 0 && hash !== pin){
+          try{ localStorage.setItem(ADMIN_PIN_KEY, hash); }catch(e){}
+        }
+        enterAdmin();
+      } else {
+        adminFails.count++;
+        if(adminFails.count >= 5){
+          adminFails.count = 0;
+          adminFails.until = Date.now() + 30000;
+          msg.textContent = "Muitas tentativas. Aguarde 30s.";
+        } else {
+          msg.textContent = "PIN incorreto, tente de novo.";
+        }
+        input.value = "";
+        input.focus();
+      }
+    });
   }
 
   /* ===================== TELA DE DESBLOQUEIO (HUD) ===================== */
@@ -5772,6 +5991,7 @@
     if(!el) return;
     if(s === "ok"){ el.textContent = "☁️ configurações salvas na nuvem ✓"; el.style.color = "#10b981"; }
     else if(s === "saving"){ el.textContent = "☁️ salvando na nuvem…"; el.style.color = "#8a90a6"; }
+    else if(authObj && !cloudUser){ el.textContent = "☁️ salvo só neste aparelho — entre com o Google para sincronizar"; el.style.color = "#ffc857"; }
     else { el.textContent = "☁️ salvo só no celular (nuvem indisponível)"; el.style.color = "#ff5547"; }
   }
 

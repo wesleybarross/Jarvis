@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.7 · REBUILD</div>
+    <div class="boot-version">v3.9 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -403,6 +403,7 @@
   </div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <!-- ===== MODAL CONFIGURAÇÕES ===== -->
   <div id="settings-modal">
@@ -579,6 +580,16 @@
         <button id="carplay-copy-btn" class="btn" type="button">Copiar link</button>
         <span id="carplay-copy-status" style="font-size:.72rem;color:var(--dim)"></span>
       </div>
+      <label>Nuvem (conta Google)</label>
+      <div id="cloud-account-status" style="font-size:.72rem;color:var(--dim);line-height:1.55">Verificando a conta…</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <button id="cloud-login-btn" class="btn primary" type="button">Entrar com Google</button>
+        <button id="cloud-logout-btn" class="btn" type="button" style="display:none">Sair da nuvem</button>
+        <button id="cloud-backup-btn" class="btn" type="button">Exportar backup (JSON)</button>
+      </div>
+      <div id="cloud-auth-msg" style="font-size:.72rem;color:var(--dim);margin-top:6px"></div>
+      <div id="cloud-backup-status" style="font-size:.72rem;color:var(--dim);margin-top:4px"></div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:6px">O backup guarda notas, tarefas, lembretes e configurações (inclui os endereços). Guarde o arquivo em um lugar seguro. Chaves de API, token do Google e PINs nunca entram nele.</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -606,6 +617,14 @@
     </div>
   </div>
 
-<script src="app.js?v=3.7"></script>
+<script src="app.js?v=3.9"></script>
+<script>
+  // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
+  if("serviceWorker" in navigator){
+    window.addEventListener("load", function(){
+      navigator.serviceWorker.register("sw.js").catch(function(){});
+    });
+  }
+</script>
 </body>
 </html>
