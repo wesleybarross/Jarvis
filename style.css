@@ -950,3 +950,11 @@
   }
   .cameras-panel img{ -webkit-user-drag:none; }
   .worldcam-list{justify-content:flex-start;}
+
+
+/* v4.0: modo foco + saúde do sistema */
+.focus-row{display:flex;justify-content:center;margin:6px 0 0}
+#focus-chip{border:1px solid rgba(47,184,255,.5);background:rgba(10,30,50,.65);color:#bfe9ff;
+  border-radius:999px;padding:7px 16px;font-size:.8rem;cursor:pointer}
+.orb.focus{animation:pulseIdle 5.5s ease-in-out infinite;filter:saturate(.75) brightness(.92)}
+body.focus-mode .live-cards, body.focus-mode .suggestion-row{opacity:.45}

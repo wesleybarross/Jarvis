@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=26">
+<link rel="stylesheet" href="style.css?v=27">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v3.9 · REBUILD</div>
+    <div class="boot-version">v4.0 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -92,6 +92,7 @@
         <button id="car-mode-btn" type="button" title="Tela cheia simplificada para dirigir">🚗 Modo carro</button>
       </div>
 
+      <div class="focus-row"><button id="focus-chip" type="button" style="display:none"></button></div>
       <div class="suggestion-row">
         <button id="suggestion-chip" type="button" title="Toque para executar a sugestão">
           <span class="suggestion-label">Experimente</span>
@@ -590,6 +591,12 @@
       <div id="cloud-auth-msg" style="font-size:.72rem;color:var(--dim);margin-top:6px"></div>
       <div id="cloud-backup-status" style="font-size:.72rem;color:var(--dim);margin-top:4px"></div>
       <div style="font-size:.7rem;color:var(--dim);margin-top:6px">O backup guarda notas, tarefas, lembretes e configurações (inclui os endereços). Guarde o arquivo em um lugar seguro. Chaves de API, token do Google e PINs nunca entram nele.</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <button id="cloud-draft-btn" class="btn" type="button">Ativar rascunhos no Gmail</button>
+      </div>
+      <div id="cloud-draft-status" style="font-size:.72rem;color:var(--dim);margin-top:4px">Rascunho por voz: diga "responde o e-mail do fulano dizendo…". Ela prepara e grava nos Rascunhos; quem envia é você.</div>
+      <label>Saúde do sistema</label>
+      <div id="health-status" style="font-size:.72rem;line-height:1.7">Verificando…</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
       <div class="modal-actions">
         <div></div>
@@ -617,7 +624,7 @@
     </div>
   </div>
 
-<script src="app.js?v=3.9"></script>
+<script src="app.js?v=4.0"></script>
 <script>
   // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
   if("serviceWorker" in navigator){

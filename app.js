@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "3.9"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "4.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -305,7 +305,7 @@
     if(s === "off" && authObj && !cloudUser){ s = "login"; }
     el.style.cursor = "";
     el.title = "";
-    if(s === "ok"){ el.textContent = "☁️ nuvem OK"; el.style.color = "#10b981"; }
+    if(s === "ok"){ el.textContent = "☁️ nuvem OK"; el.style.color = "#10b981"; try{ localStorage.setItem("jarvis_last_sync", String(Date.now())); }catch(e){} }
     else if(s === "off"){ el.textContent = "☁️ nuvem off"; el.style.color = "#ff5547"; }
     else if(s === "login"){
       if(!authResolved){ el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
@@ -763,6 +763,9 @@
       if(announcedKeys[key]) return;
       announcedKeys[key] = true;
     }
+    if(typeof focusUntil !== "undefined" && focusUntil > Date.now() && String(key || "").indexOf("urgente") !== 0){
+      heldAnnouncements.push(text); return; // modo foco: guarda p/ depois
+    }
     showAutoToast(text);
     announceQueue.push(text);
     processAnnounceQueue();
@@ -794,6 +797,7 @@
   function autonomyTick(){
     if(!appInitialized || lockVisible || document.hidden) return;
     updateBriefingButton(); // saudação do botão acompanha a virada do horário
+    checkFocusEnd(); // modo foco (v4.0)
     checkReminders(); // lembrete na hora marcada (mesmo com "Agir sozinha" desligado)
     checkTimers(); // timers vencidos (v3.2)
     renderLiveCards();
@@ -807,6 +811,7 @@
     else if(newsItems.length && Math.floor(Date.now() / 60000) !== lastNewsRenderMin) renderNews(); // mantém os "há X min" frescos
     if(!getAutoEnabled()){ renderBrainStatus(); return; }
     checkAutoBriefing();
+    checkNightReview(); // revisão do dia ~21h (v4.0)
     checkBrainCycle(); // cérebro ativo: pensa sozinha de tempos em tempos
     const now = Date.now();
     if(googleConnected() && getAutoMeeting() && now - lastMeetingCheck >= 120000){
@@ -2732,6 +2737,10 @@
     list.push({ label: "Modo carro", cmd: "Modo carro" });
     list.push({ label: "Timer de 10 minutos", cmd: "Timer de 10 minutos" });
     list.push({ label: "Minha lista", cmd: "Minha lista" });
+    list.push({ label: "Revisão do dia", cmd: "Revisão do dia" });
+    list.push({ label: "Modo foco 25 minutos", cmd: "Modo foco 25 minutos" });
+    list.push({ label: "O que você sabe sobre …", fill: "O que você sabe sobre " });
+    list.push({ label: "Como você está funcionando", cmd: "Como você está funcionando" });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
     if(fila.length){
@@ -4542,7 +4551,7 @@
   /* ===================== ESTADOS VISUAIS ===================== */
   function setState(s){
     const orb = document.getElementById("orb");
-    orb.className = "orb " + s;
+    orb.className = "orb " + s + ((typeof focusUntil !== "undefined" && focusUntil > Date.now()) ? " focus" : "");
     const status = document.getElementById("status-line");
     if(s === "idle") status.textContent = 'AGUARDANDO "' + CONFIG.wakeWord.toUpperCase() + '"';
     else if(s === "listening") status.textContent = "OUVINDO...";
@@ -6084,6 +6093,7 @@
   function openSettingsModal(){
     if(!isAdmin) return;
     syncSettingsModal();
+    if(typeof renderHealthStatus === "function") renderHealthStatus();
     document.getElementById("settings-modal").style.display = "flex";
   }
   function closeSettingsModal(){
@@ -7247,6 +7257,346 @@
     });
   }
 
+
+  /* ===================== v4.0: REVISÃO DO DIA, FOCO, MEMÓRIA, RASCUNHO, SAÚDE =====================
+     Tudo com dados reais e guardrails intactos: rascunho de e-mail NUNCA é
+     enviado por ela; revisão/foco/memória/saúde são locais (Google só lê). */
+  let focusUntil = 0;
+  let focusInterval = null;
+  let heldAnnouncements = [];
+  const NIGHT_REVIEW_DAY_KEY = "jarvis_night_review_day";
+  const EMAIL_DRAFTS_KEY = "jarvis_email_drafts";
+  let composeToken = null; // token só p/ rascunhos (escopo gmail.compose), separado do login atual
+
+  function fmtDayTime(ts){
+    const d = new Date(ts);
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+
+  /* ---------- Revisão do dia ---------- */
+  function buildNightReview(){
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startTomorrow = startToday + 86400000;
+    const endTomorrow = startTomorrow + 86400000;
+    const doneToday = agentsState.tasks.filter(function(t){
+      return t.status === "resolvido" && Number(t.updatedAt || 0) >= startToday;
+    });
+    const pending = agentsState.tasks.filter(function(t){ return t.status !== "resolvido"; });
+    const remTomorrow = remindersState.items.filter(function(r){
+      return !r.done && Number(r.at) >= startTomorrow && Number(r.at) < endTomorrow;
+    }).sort(function(a, b){ return a.at - b.at; });
+    const jobs = [];
+    let events = [], attention = [];
+    if(googleConnected()){
+      jobs.push(googleFetch("/calendar/v3/calendars/primary/events?timeMin=" + encodeURIComponent(new Date(startTomorrow).toISOString())
+        + "&timeMax=" + encodeURIComponent(new Date(endTomorrow).toISOString())
+        + "&singleEvents=true&orderBy=startTime&maxResults=10")
+        .then(function(d){ events = (d && d.items) || []; }).catch(function(){}));
+      jobs.push(googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent("is:unread") + "&maxResults=10")
+        .then(function(d){
+          const ids = ((d && d.messages) || []).map(function(m){ return m.id; });
+          return Promise.all(ids.map(function(id){
+            return googleFetch("/gmail/v1/users/me/messages/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From").catch(function(){ return null; });
+          }));
+        }).then(function(ds){
+          (ds || []).forEach(function(d){
+            if(!d) return;
+            const info = mailSubjectFrom(d);
+            if(MAIL_ATTENTION_RE.test(normalize(info.subject + " " + (d.snippet || "")))) attention.push(info);
+          });
+        }).catch(function(){}));
+    }
+    return Promise.all(jobs).then(function(){
+      const parts = [];
+      parts.push(doneToday.length
+        ? "Hoje você concluiu " + doneToday.length + (doneToday.length === 1 ? " tarefa: " : " tarefas: ")
+          + doneToday.slice(0, 3).map(function(t){ return t.title; }).join("; ") + "."
+        : "Hoje nenhuma tarefa do quadro foi marcada como concluída.");
+      parts.push(pending.length
+        ? "Seguem pendentes " + pending.length + ": " + pending.slice(0, 3).map(function(t){ return t.title; }).join("; ") + "."
+        : "O quadro de tarefas está limpo, nada pendente.");
+      if(googleConnected()){
+        parts.push(events.length
+          ? "Amanhã na agenda: " + events.slice(0, 4).map(function(ev){
+              const t = ev.start && ev.start.dateTime ? " às " + fmtDayTime(new Date(ev.start.dateTime).getTime()) : "";
+              return (ev.summary || "compromisso") + t;
+            }).join("; ") + "."
+          : "Amanhã a agenda está livre.");
+        parts.push(attention.length
+          ? attention.length + (attention.length === 1 ? " e-mail pede" : " e-mails pedem") + " atenção: "
+            + attention.slice(0, 2).map(function(a){ return a.subject; }).join("; ") + "."
+          : "Nenhum e-mail novo pedindo atenção.");
+      } else {
+        parts.push("O Google não está conectado, então não conferi agenda nem e-mails.");
+      }
+      if(remTomorrow.length){
+        parts.push("Lembretes de amanhã: " + remTomorrow.slice(0, 3).map(function(r){
+          return r.text + " às " + fmtDayTime(r.at);
+        }).join("; ") + ".");
+      }
+      const plan = [];
+      if(events.length) plan.push("primeiro compromisso: " + (events[0].summary || "agenda"));
+      if(pending.length) plan.push("avançar em " + pending[0].title);
+      if(attention.length) plan.push("resolver o e-mail " + attention[0].subject);
+      if(plan.length < 3 && remTomorrow.length) plan.push("lembrete: " + remTomorrow[0].text);
+      if(plan.length < 3 && pending.length > 1) plan.push("depois, " + pending[1].title);
+      const planText = plan.length ? plan.slice(0, 3).join("; ") : "dia livre para o que você escolher";
+      parts.push("Plano de amanhã: " + planText + ".");
+      recordThought("Revisão do dia: " + doneToday.length + " concluídas, " + pending.length
+        + " pendentes. Plano de amanhã: " + planText + ".", "revisao_dia", "Fez a revisão do dia");
+      return capAddress() + ", revisão do dia. " + parts.join(" ");
+    });
+  }
+  function runNightReview(text){
+    setBusy(true); setState("thinking");
+    buildNightReview().then(function(msg){
+      try{ localStorage.setItem(NIGHT_REVIEW_DAY_KEY, todayKey()); }catch(e){}
+      v32Reply(text || "Revisão do dia", msg);
+    }).catch(function(){
+      v32Reply(text || "Revisão do dia", "Não consegui montar a revisão agora, " + CONFIG.address + ". Tente de novo em instantes.");
+    });
+    return true;
+  }
+  function checkNightReview(){
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    if(mins < 21 * 60 || mins > 22 * 60 + 30) return; // janela ~21h
+    try{ if(localStorage.getItem(NIGHT_REVIEW_DAY_KEY) === todayKey(now)) return; }catch(e){}
+    if(busy || !userInteracted || (typeof focusUntil !== "undefined" && focusUntil > Date.now())) return;
+    runNightReview("Revisão do dia");
+  }
+
+  /* ---------- Modo foco ---------- */
+  function renderFocusChip(){
+    const chip = document.getElementById("focus-chip");
+    if(!chip) return;
+    if(focusUntil > Date.now()){
+      const left = Math.max(0, Math.round((focusUntil - Date.now()) / 1000));
+      chip.style.display = "";
+      chip.textContent = "🎯 Foco · faltam " + Math.floor(left / 60) + ":" + ("0" + (left % 60)).slice(-2) + " · toque para sair";
+    } else {
+      chip.style.display = "none";
+    }
+  }
+  function startFocus(minutes, text){
+    focusUntil = Date.now() + minutes * 60000;
+    document.body.classList.add("focus-mode");
+    renderFocusChip();
+    if(focusInterval) clearInterval(focusInterval);
+    focusInterval = setInterval(function(){ renderFocusChip(); checkFocusEnd(); }, 1000);
+    return v32Reply(text, "Modo foco ligado por " + minutes + (minutes === 1 ? " minuto" : " minutos")
+      + ", " + CONFIG.address + ". Seguro os avisos não urgentes e te chamo no fim. Diga \"sair do modo foco\" quando quiser.");
+  }
+  function endFocus(text, silent){
+    const held = heldAnnouncements;
+    heldAnnouncements = [];
+    focusUntil = 0;
+    document.body.classList.remove("focus-mode");
+    if(focusInterval){ clearInterval(focusInterval); focusInterval = null; }
+    renderFocusChip();
+    setState("idle");
+    if(silent) return true;
+    let msg = capAddress() + ", modo foco encerrado.";
+    if(held.length) msg += " Guardei " + held.length + (held.length === 1 ? " aviso" : " avisos") + " para você: " + held[0];
+    const r = v32Reply(text || "Sair do modo foco", msg);
+    held.slice(1).forEach(function(t){ announceQueue.push(t); });
+    return r;
+  }
+  function checkFocusEnd(){
+    if(focusUntil && Date.now() >= focusUntil) endFocus("Modo foco");
+    else renderFocusChip();
+  }
+
+  /* ---------- Busca na memória ---------- */
+  function searchMemory(query){
+    const stop = { que:1, voce:1, sabe:1, sobre:1, para:1, com:1, uma:1, dos:1, das:1, meu:1, minha:1, isso:1 };
+    const terms = normalize(query).split(/\s+/).filter(function(w){ return w.length > 2 && !stop[w]; });
+    if(!terms.length) return [];
+    function score(txt){
+      const n = normalize(txt); let s = 0;
+      terms.forEach(function(t){ if(n.indexOf(t) !== -1) s++; });
+      return s;
+    }
+    const hits = [];
+    notesState.forEach(function(n){
+      const s = score(n.title + " " + n.body);
+      if(s) hits.push({ s: s, src: "nota \"" + n.title + "\" do Second Brain", txt: String(n.body || "").slice(0, 180) });
+    });
+    historyState.forEach(function(h){
+      if(normalize(h.text).indexOf("o que voce sabe") === 0) return; // a própria pergunta
+      const s = score(h.text);
+      if(s) hits.push({ s: s, src: h.role === "user" ? "conversa sua aqui" : "resposta minha aqui", txt: String(h.text || "").slice(0, 180) });
+    });
+    return hits.sort(function(a, b){ return b.s - a.s; }).slice(0, 3);
+  }
+
+  /* ---------- Rascunho de e-mail por voz (nunca envia) ---------- */
+  function loadEmailDrafts(){
+    try{ const p = JSON.parse(localStorage.getItem(EMAIL_DRAFTS_KEY) || "[]"); return Array.isArray(p) ? p : []; }catch(e){ return []; }
+  }
+  function saveEmailDraft(d){
+    const list = loadEmailDrafts();
+    list.unshift(d);
+    try{ localStorage.setItem(EMAIL_DRAFTS_KEY, JSON.stringify(list.slice(0, 20))); }catch(e){}
+  }
+  function b64url(str){
+    return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function createGmailDraft(draft, token){
+    const raw = b64url(draft.raw);
+    return fetch("https://www.googleapis.com/gmail/v1/users/me/drafts", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ message: { raw: raw, threadId: draft.threadId || undefined } })
+    }).then(function(r){
+      if(!r.ok){ const e = new Error("gmail " + r.status); e.status = r.status; throw e; }
+      return r.json();
+    });
+  }
+  function handleDraftCommand(text){
+    const m = text.match(/responde(?:r)?\s+(?:o\s+)?e-?mail\s+(?:do|da|de)\s+(.+?)\s+dizendo\s+(.+)$/i);
+    if(!m) return false;
+    const who = m[1].trim(), bodyText = m[2].trim();
+    if(!googleConnected()){
+      saveEmailDraft({ at: Date.now(), toName: who, body: bodyText, raw: "", status: "aguardando-google" });
+      return v32Reply(text, "Guardei o rascunho para " + who + ", " + CONFIG.address
+        + ". Para eu achar o e-mail e gravar o rascunho no Gmail, conecte o Google nas configurações. Eu nunca envio: você revisa e envia.");
+    }
+    setBusy(true); setState("thinking");
+    googleFetch("/gmail/v1/users/me/messages?q=" + encodeURIComponent(who) + "&maxResults=1")
+      .then(function(d){
+        const id = d && d.messages && d.messages[0] && d.messages[0].id;
+        if(!id) throw new Error("nao-achei");
+        return googleFetch("/gmail/v1/users/me/messages/" + id
+          + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=References");
+      })
+      .then(function(msg){
+        const hs = (msg.payload && msg.payload.headers) || [];
+        const get = function(n){ const h = hs.find(function(x){ return x.name === n; }); return h ? h.value : ""; };
+        const from = get("From"), subj = get("Subject") || "Sem assunto";
+        const to = (from.match(/<([^>]+)>/) || [null, from])[1].trim();
+        const raw = "To: " + to + "\r\nSubject: " + (/^re:/i.test(subj) ? subj : "Re: " + subj)
+          + (get("Message-ID") ? "\r\nIn-Reply-To: " + get("Message-ID") + "\r\nReferences: " + (get("References") ? get("References") + " " : "") + get("Message-ID") : "")
+          + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + bodyText + "\r\n\r\nWesley Barros";
+        const draft = { at: Date.now(), toName: who, to: to, subject: subj, body: bodyText, raw: raw, threadId: msg.threadId, status: "preparado" };
+        return createGmailDraft(draft, googleAccessToken).then(function(){
+          draft.status = "no-gmail"; saveEmailDraft(draft);
+          v32Reply(text, "Rascunho criado no Gmail para " + who + ", " + CONFIG.address + ". Não enviei nada: abra os Rascunhos, revise e envie quando quiser.");
+        }).catch(function(e){
+          saveEmailDraft(draft);
+          v32Reply(text, "Rascunho preparado e guardado aqui para " + who + ", " + CONFIG.address
+            + ". Para gravar nos Rascunhos do Gmail falta uma autorização única: Configurações, botão Ativar rascunhos no Gmail. Eu nunca envio por você.");
+        });
+      })
+      .catch(function(){
+        saveEmailDraft({ at: Date.now(), toName: who, body: bodyText, raw: "", status: "sem-email" });
+        v32Reply(text, "Não achei um e-mail de " + who + " para responder, " + CONFIG.address + ". Guardei o texto do rascunho aqui.");
+      });
+    return true;
+  }
+  function activateGmailDrafts(){
+    const status = document.getElementById("cloud-draft-status");
+    const say = function(t){ if(status) status.textContent = t; };
+    const clientId = getGoogleClientId();
+    if(!clientId){ say("Cole o Client ID do Google primeiro."); return; }
+    say("Abrindo a autorização do Gmail…");
+    loadGis(function(){
+      try{
+        const client = google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: "https://www.googleapis.com/auth/gmail.compose",
+          callback: function(resp){
+            if(!resp || !resp.access_token){ say("Autorização não concluída."); return; }
+            composeToken = resp.access_token;
+            const pending = loadEmailDrafts().filter(function(d){ return d.raw && d.status === "preparado"; });
+            if(!pending.length){ say("Rascunhos ativados. Diga: responde o e-mail do fulano dizendo…"); return; }
+            say("Gravando " + pending.length + " rascunho(s) no Gmail…");
+            Promise.all(pending.map(function(d){
+              return createGmailDraft(d, composeToken).then(function(){ d.status = "no-gmail"; }).catch(function(){});
+            })).then(function(){
+              const all = loadEmailDrafts().map(function(d){
+                const p = pending.find(function(x){ return x.at === d.at; });
+                return p || d;
+              });
+              try{ localStorage.setItem(EMAIL_DRAFTS_KEY, JSON.stringify(all)); }catch(e){}
+              say("Pronto: rascunho(s) nos Rascunhos do Gmail para você revisar e enviar.");
+            });
+          }
+        });
+        client.requestAccessToken({ prompt: "consent" });
+      }catch(e){ say("Não consegui abrir a autorização agora."); }
+    });
+  }
+
+  /* ---------- Saúde do sistema ---------- */
+  function healthLines(){
+    let lastSync = 0;
+    try{ lastSync = Number(localStorage.getItem("jarvis_last_sync") || 0); }catch(e){}
+    return [
+      ["Versão", "v" + APP_VERSION],
+      ["Nuvem", cloudUser ? "conectada como " + (cloudUser.email || "conta Google") : "não conectada (só cache do aparelho)"],
+      ["Google (agenda/e-mails)", googleConnected() ? "conectado" : "não conectado"],
+      ["Escuta contínua", getLiveListen() ? (micGranted() ? "ligada, microfone permitido" : "ligada, aguardando permissão do microfone") : "desligada"],
+      ["Cérebro ativo", getBrainEnabled() ? "ligado, a cada " + getBrainIntervalMin() + " min"
+        + (brainState.lastCycleAt ? ", última revisão às " + fmtDayTime(brainState.lastCycleAt) : "") : "desligado"],
+      ["Última sincronização", lastSync ? new Date(lastSync).toLocaleString("pt-BR") : "ainda não registrada neste aparelho"],
+      ["Modo foco", focusUntil > Date.now() ? "ligado até " + fmtDayTime(focusUntil) : "desligado"]
+    ];
+  }
+  function renderHealthStatus(){
+    const el = document.getElementById("health-status");
+    if(!el) return;
+    el.innerHTML = healthLines().map(function(l){
+      return "<div><span style=\"color:var(--dim)\">" + esc(l[0]) + ":</span> " + esc(l[1]) + "</div>";
+    }).join("");
+  }
+
+  function handleV4Command(text){
+    const norm = normalize(text).replace(/^(jarvis[, ]+)/, "");
+    if(/^(revisao do dia|como foi meu dia|revisa meu dia|resumo da noite)$/.test(norm)) return runNightReview(text);
+    if(/^(sair do modo foco|encerrar modo foco|para o modo foco|desliga o modo foco)$/.test(norm)){
+      if(focusUntil > Date.now()) return endFocus(text);
+      return v32Reply(text, "O modo foco não está ligado, " + CONFIG.address + ".");
+    }
+    const fm = norm.match(/^modo foco(?: de)?\s*(\d+)?\s*(minutos|min|horas|hora)?$/);
+    if(fm){
+      let mins = fm[1] ? Number(fm[1]) : 25;
+      if(fm[2] && fm[2].indexOf("hora") === 0) mins = mins * 60;
+      mins = Math.max(1, Math.min(240, mins));
+      return startFocus(mins, text);
+    }
+    if(/^quanto falta (no|para o) modo foco$/.test(norm)){
+      if(focusUntil <= Date.now()) return v32Reply(text, "O modo foco não está ligado, " + CONFIG.address + ".");
+      return v32Reply(text, "Faltam " + Math.ceil((focusUntil - Date.now()) / 60000) + " minutos de foco, " + CONFIG.address + ".");
+    }
+    const mem = text.match(/(?:o que você sabe sobre|o que voce sabe sobre|busca na memória|busca na memoria|procura nas notas|o que você lembra sobre|o que voce lembra sobre)\s+(.+)$/i);
+    if(mem){
+      const hits = searchMemory(mem[1]);
+      if(!hits.length) return v32Reply(text, "Não encontrei nada sobre " + mem[1].trim() + " nas minhas notas nem no histórico, " + CONFIG.address + ". Não vou inventar.");
+      return v32Reply(text, capAddress() + ", achei isto: " + hits.map(function(h){
+        return h.txt + " (fonte: " + h.src + ")";
+      }).join(" · "));
+    }
+    if(/^(meus rascunhos|rascunhos de e-?mail)$/.test(norm)){
+      const list = loadEmailDrafts();
+      if(!list.length) return v32Reply(text, "Nenhum rascunho guardado, " + CONFIG.address + ".");
+      return v32Reply(text, "Rascunhos, " + CONFIG.address + ": " + list.slice(0, 5).map(function(d){
+        return "para " + (d.toName || d.to || "?") + " (" + (d.status === "no-gmail" ? "no Gmail" : "guardado aqui") + ")";
+      }).join("; ") + ".");
+    }
+    if(handleDraftCommand(text)) return true;
+    if(/^(como voce esta funcionando|como você está funcionando|status do sistema|saude do sistema|saúde do sistema|diagnostico)$/.test(norm)){
+      renderHealthStatus();
+      return v32Reply(text, capAddress() + ": " + healthLines().map(function(l){ return l[0] + ": " + l[1]; }).join(". ") + ".");
+    }
+    return false;
+  }
+  document.addEventListener("click", function(ev){
+    if(ev.target && ev.target.id === "focus-chip" && focusUntil > Date.now()) endFocus("Sair do modo foco");
+    if(ev.target && ev.target.id === "cloud-draft-btn") activateGmailDrafts();
+  });
+
   function processCommand(text){
     recordHistory("user", text);
     document.getElementById("said-line").textContent = '"' + text + '"';
@@ -7292,6 +7642,7 @@
     if(handleCarCommand(text)){ triageMode = false; return; }
     if(handleTimerCommand(text)){ triageMode = false; return; }
     if(handleListCommand(text)){ triageMode = false; return; }
+    if(handleV4Command(text)){ triageMode = false; return; } // v4.0: revisão, foco, memória, rascunho, saúde
 
     const key = localStorage.getItem("gemini_key");
     if(!key){
