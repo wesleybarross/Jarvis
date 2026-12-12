@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 </head>
 <body>
 
@@ -172,25 +172,6 @@
     </div>
 
 
-    <!-- ===== NOTÍCIAS (seção única, recolhível) ===== -->
-    <div class="brain-panel news-panel" id="news-panel">
-      <button type="button" class="cameras-toggle" id="news-toggle" aria-expanded="false" aria-controls="news-body">
-        <span>
-          <span class="brain-title">📰 NOTÍCIAS</span>
-          <span class="brain-sub" id="news-sub">manchetes do Brasil e do mundo — toque para abrir ou diga "últimas notícias"</span>
-        </span>
-        <span class="cameras-chevron" aria-hidden="true">▾</span>
-      </button>
-      <div id="news-body" style="display:none">
-        <div class="news-head-row">
-          <span id="news-updated" class="brain-count">carregando…</span>
-          <button id="news-refresh-btn" class="icon-btn" title="Atualizar notícias">↻</button>
-        </div>
-        <div id="news-list" class="news-list"></div>
-        <div id="news-warning" class="news-warning" style="display:none"></div>
-      </div>
-    </div>
-
     <div id="auto-toast" role="status"></div>
 
     <!-- ===== GLOBO DE CÂMERAS (HUD, recolhido) ===== -->
@@ -213,7 +194,7 @@
             <button type="button" id="globe-fullscreen" title="Globo em tela cheia" aria-label="Globo em tela cheia">⛶</button>
           </div>
         </div>
-        <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada a cada 30 segundos.</div>
+        <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada automaticamente a cada 15 segundos.</div>
         <div class="worldcam-search-row">
           <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país" maxlength="60" aria-label="Buscar cidade ou país">
         </div>
@@ -543,6 +524,10 @@
           <input id="brain-enabled-input" type="checkbox" style="width:auto"> Cérebro ativo
         </label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
+          <input id="self-improve-input" type="checkbox" style="width:auto"> Ela se melhora sozinha
+        </label>
+        <button id="self-improve-btn" class="btn" type="button">Melhorar agora</button>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
           Pensar a cada
           <select id="brain-interval-select" style="width:auto">
             <option value="15">15 minutos</option>
@@ -551,7 +536,7 @@
           </select>
         </label>
       </div>
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada, ela revisa sozinha tarefas, e-mails, agenda, notícias e o Second Brain, decide o que importa e age: avisar falando, mandar um agente executar uma tarefa da fila, criar uma tarefa de preparação ou aprender uma nota nova. Cada pensamento fica registrado na área Pensamentos, abaixo dos agentes — pergunte "o que você está pensando". Ela nunca envia e-mail ou mensagem, nunca paga, apaga ou altera sua agenda. Precisa da chave do Gemini neste aparelho; se nada mudou desde o último ciclo, ela não gasta chamada. Desligar "Agir sozinha" pausa o cérebro ativo junto.</div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Com ela aberta e desbloqueada, ela revisa sozinha tarefas, e-mails, agenda, notícias e o Second Brain, decide o que importa e age: avisar falando, mandar um agente executar uma tarefa da fila, criar uma tarefa de preparação ou aprender uma nota nova. Cada pensamento fica registrado na área Pensamentos, abaixo dos agentes — pergunte "o que você está pensando". Ela nunca envia e-mail ou mensagem, nunca paga, apaga ou altera sua agenda. Precisa da chave do Gemini neste aparelho; se nada mudou desde o último ciclo, ela não gasta chamada. Desligar "Agir sozinha" pausa o cérebro ativo junto. Com "Ela se melhora sozinha" (ligado), ela aprende com o uso e com os próprios erros, ajusta sugestões e prioridades e registra tudo nos Pensamentos — pergunte "o que você melhorou" ou "o que você aprendeu". Melhoria de código ela nunca aplica sozinha: prepara a proposta e só entra na fila dos agentes se você disser "aprova" (no máximo uma por semana). Diga "se melhora" para ligar ou "para de se melhorar" para desligar.</div>
       <label>Trânsito — trajeto casa → trabalho (opcional)</label>
       <input id="home-address-input" type="text" maxlength="140" placeholder="Endereço de casa" autocomplete="off">
       <input id="work-address-input" type="text" maxlength="140" placeholder="Endereço do trabalho" autocomplete="off" style="margin-top:8px">
@@ -622,7 +607,7 @@
     </div>
   </div>
 
-<script src="app.js?v=4.1"></script>
+<script src="app.js?v=4.2"></script>
 <script>
   // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
   if("serviceWorker" in navigator){

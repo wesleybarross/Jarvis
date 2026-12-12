@@ -606,21 +606,6 @@
     .traffic-map-wrap iframe{min-height:260px;}
   }
 
-  /* ============ NOTÍCIAS ============ */
-  .news-panel{margin-top:22px;}
-  .news-list{margin-top:8px;}
-  .news-item{
-    display:block; text-decoration:none; color:var(--text);
-    padding:10px 4px; border-bottom:1px solid var(--panel-border);
-  }
-  .news-item:last-child{border-bottom:none;}
-  .news-item:hover .news-title{color:var(--accent);}
-  .news-title{font-size:.88rem; line-height:1.4;}
-  .news-meta{color:var(--dim); font-size:.7rem; font-family:var(--mono); margin-top:3px; letter-spacing:.04em;}
-  .news-meta .news-source{color:var(--accent);}
-  .news-empty{color:var(--dim); font-size:.8rem; padding:10px 4px; line-height:1.5;}
-  .news-warning{color:#ffb347; font-size:.72rem; margin-top:10px; line-height:1.5;}
-
   /* ============ PENSAMENTOS (cérebro ativo) ============ */
   .thoughts-head{
     display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
@@ -827,6 +812,9 @@
     margin:0; border-radius:0;
   }
   .worldcam-switch{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px;}
+  .worldcam-thumb-chip{display:inline-flex; align-items:center; gap:7px; padding:4px 12px 4px 4px;}
+  .worldcam-thumb{width:56px; height:34px; object-fit:cover; border-radius:999px; background:rgba(8,16,28,.6);}
+  .camera-live-dot{display:inline-block; width:7px; height:7px; border-radius:50%; background:#3ddc84; margin-right:6px; vertical-align:1px;}
   .worldcam-switch:empty{display:none;}
   .worldcam-chip{min-height:40px;}
   .worldcam-viewer{scroll-margin-top:14px;}
@@ -922,7 +910,6 @@
 body.focus-mode .live-cards, body.focus-mode .suggestion-row{opacity:.45}
 
   /* v4.1: notícias recolhível + detalhes discretos nas configurações */
-  .news-head-row{display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px;}
   .reserve-details{margin-top:10px;}
   .reserve-details summary{cursor:pointer; font-size:.74rem; color:var(--dim); list-style:none; display:flex; align-items:center; gap:6px;}
   .reserve-details summary::-webkit-details-marker{display:none;}

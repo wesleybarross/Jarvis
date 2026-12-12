@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "4.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "4.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -891,14 +891,14 @@
     processAnnounceQueue();
     // Notícias em tempo real: atualiza a cada ~10 min com ela aberta e
     // desbloqueada (independente do "Agir sozinha"; o aviso falado de
-    // manchete nova é que depende dele). Uma busca alimenta seção,
-    // contexto do Gemini e briefing.
+    // manchete nova é que depende dele). Sem seção na tela: alimenta
+    // contexto do Gemini, briefing e o comando falado.
     if(Date.now() - lastNewsCheck >= NEWS_REFRESH_MS) refreshNews(false);
-    else if(newsItems.length && Math.floor(Date.now() / 60000) !== lastNewsRenderMin) renderNews(); // mantém os "há X min" frescos
     if(!getAutoEnabled()){ renderBrainStatus(); return; }
     checkAutoBriefing();
     checkNightReview(); // revisão do dia ~21h (v4.0)
     checkBrainCycle(); // cérebro ativo: pensa sozinha de tempos em tempos
+    checkSelfImprove(); // auto-melhoria local 1x/dia, sem gastar IA
     const now = Date.now();
     if(googleConnected() && getAutoMeeting() && now - lastMeetingCheck >= 120000){
       lastMeetingCheck = now;
@@ -1190,11 +1190,18 @@
           dedup: (p.dedup && typeof p.dedup === "object") ? p.dedup : {},
           lastCycleAt: Number(p.lastCycleAt) || 0,
           pendingSuggestion: (p.pendingSuggestion && p.pendingSuggestion.title) ? p.pendingSuggestion : null,
-          lastFingerprint: String(p.lastFingerprint || "")
+          lastFingerprint: String(p.lastFingerprint || ""),
+          improvements: Array.isArray(p.improvements) ? p.improvements.slice(0, 30) : [],
+          learnings: Array.isArray(p.learnings) ? p.learnings.slice(0, 30) : [],
+          errors: Array.isArray(p.errors) ? p.errors.slice(0, 30) : [],
+          rejected: Array.isArray(p.rejected) ? p.rejected.slice(0, 50) : [],
+          lastSuggestionAt: Number(p.lastSuggestionAt) || 0,
+          lastImproveAt: Number(p.lastImproveAt) || 0,
+          pinnedSuggestion: String(p.pinnedSuggestion || "")
         };
       }
     }catch(e){}
-    return { thoughts: [], dedup: {}, lastCycleAt: 0, lastFingerprint: "", pendingSuggestion: null };
+    return { thoughts: [], dedup: {}, lastCycleAt: 0, lastFingerprint: "", pendingSuggestion: null, improvements: [], learnings: [], errors: [], rejected: [], lastSuggestionAt: 0, lastImproveAt: 0, pinnedSuggestion: "" };
   }
   function persistBrain(){
     // Dedup enxuto: mantém só os 300 registros mais recentes.
@@ -1205,6 +1212,9 @@
     keys.forEach(function(k){ dedup[k] = brainState.dedup[k]; });
     brainState.dedup = dedup;
     brainState.thoughts = brainState.thoughts.slice(0, 20);
+    brainState.improvements = (brainState.improvements || []).slice(0, 30);
+    brainState.learnings = (brainState.learnings || []).slice(0, 30);
+    brainState.errors = (brainState.errors || []).slice(0, 30);
     try{ localStorage.setItem(BRAIN_STATE_KEY, JSON.stringify(brainState)); }catch(e){}
     cloudSaveBrain();
   }
@@ -1347,6 +1357,13 @@
     lines.push("SECOND BRAIN (notas que ela já sabe): " + (notesState.length
       ? notesState.map(function(n){ return n.title + ": " + n.body; }).join(" | ")
       : "nenhuma nota") + ".");
+    if(getSelfImprove()){
+      const top = topUsage().slice(0, 5);
+      if(top.length) lines.push("COMANDOS QUE ELE MAIS USA: " + top.map(function(u){ return u.cmd + " (" + u.count + "x)"; }).join("; ") + ".");
+      const errs = (brainState.errors || []).filter(function(e){ return e.count >= 2; }).slice(0, 3);
+      if(errs.length) lines.push("FALHAS RECORRENTES DELA: " + errs.map(function(e){ return e.msg + " (" + e.count + "x)"; }).join("; ") + ".");
+      if((brainState.learnings || []).length) lines.push("APRENDIZADOS DELA: " + brainState.learnings.slice(0, 3).map(function(l){ return l.text; }).join(" | ") + ".");
+    }
     if(brainState.thoughts.length){
       lines.push("PENSAMENTOS RECENTES DELA (não repita a mesma ação): " + brainState.thoughts.slice(0, 5)
         .map(function(t){ return brainTime(t.at) + " " + t.summary + " [" + t.actionLabel + "]"; }).join(" | ") + ".");
@@ -1437,18 +1454,52 @@
       announce(capAddress() + ", montei seu plano do dia. " + plan, "brain-plan-" + today);
       return;
     }
+    if(action === "melhorar"){
+      // Melhoria segura dentro do app, aplicada sozinha e registrada.
+      if(!getSelfImprove()){ recordThought(summary, "nada", "Nada a fazer agora"); return; }
+      const tipo = String(decision.melhoria_tipo || "");
+      const texto = String(decision.texto || decision.titulo || "").trim().slice(0, 240);
+      if(texto.length < 8){ recordThought(summary, "nada", "Nada a fazer agora"); return; }
+      if(tipo === "aprendizado"){
+        if(!recordLearning(texto)){ recordThought(summary, "nada", "Nada a fazer agora"); return; }
+        recordImprovement("registrei um aprendizado: " + texto);
+        return;
+      }
+      if(tipo === "sugestoes"){
+        brainState.pinnedSuggestion = normalize(texto).slice(0, 48);
+        recordImprovement('ajustei as sugestões para destacar "' + texto + '"');
+        return;
+      }
+      if(tipo === "rotina"){
+        const steps = parseRoutineSteps(texto);
+        const name = String(decision.titulo || "").trim().slice(0, 40);
+        const exists = routinesState.items.some(function(r){ return normalize(r.name) === normalize(name); });
+        if(!name || !steps.length || exists){ recordThought(summary, "nada", "Nada a fazer agora"); return; }
+        routinesState.items.push({ id: "rot" + Date.now(), name: name, steps: steps, updatedAt: Date.now() });
+        routinesState.seeded = true;
+        persistRoutines();
+        recordImprovement('criei a rotina "' + name + '" (' + steps.map(function(s){ return ROUTINE_STEPS[s]; }).join(", ") + ") — é só dizer: rotina " + normalize(name));
+        return;
+      }
+      // prioridades e demais ajustes seguros: registro + pensamento
+      recordImprovement(texto);
+      return;
+    }
     if(action === "sugerir"){
       const title = String(decision.titulo || "").trim().slice(0, 120);
       const agent = AGENTS.some(function(x){ return x.id === decision.agente; }) ? decision.agente : "jarvis";
       const key = "suggest:" + normalize(title);
-      if(title.length < 5 || brainState.pendingSuggestion || brainDedupSeen(key, 7 * 86400000)){
+      if(title.length < 5 || brainState.pendingSuggestion || brainDedupSeen(key, 7 * 86400000)
+        || (brainState.rejected || []).indexOf(normalize(title)) !== -1
+        || (brainState.lastSuggestionAt && Date.now() - brainState.lastSuggestionAt < 7 * 86400000)){
         recordThought(summary, "nada", "Nada a fazer agora");
         return;
       }
       brainDedupMark(key);
+      brainState.lastSuggestionAt = Date.now();
       brainState.pendingSuggestion = { title: title, agent: agent, at: Date.now() };
       recordThought(summary, "sugerir", "Sugeriu melhoria (aguardando aprovação): " + title);
-      announce(capAddress() + ", tive uma ideia para melhorar meu trabalho: " + title
+      announce(capAddress() + ", preparei uma melhoria: " + title
         + ". Se aprovar, diga aprova e eu coloco na fila dos agentes.", "brain-suggest-" + key);
       return;
     }
@@ -1476,7 +1527,7 @@
       }
       const systemPrompt = "Você é o cérebro ativo de " + CONFIG.name + ", assistente pessoal do usuário, a quem você trata como \"" + CONFIG.address + "\". "
         + "De tempos em tempos você revisa o momento dele sozinha e decide se vale agir. Responda SOMENTE com um objeto JSON válido, sem markdown e sem texto fora dele, neste formato: "
-        + "{\"resumo\":\"o que você observou e decidiu, em 1 ou 2 frases curtas em português do Brasil\",\"acao\":\"nada|avisar|executar|criar_tarefa|aprender|plano_dia|sugerir\",\"texto\":\"aviso falado, só se acao=avisar\",\"tarefa_id\":\"id da tarefa da fila, só se acao=executar\",\"titulo\":\"título da tarefa nova, só se acao=criar_tarefa\",\"agente\":\"construtor|jarvis|designer|carreira|pesquisador|agenda, só se acao=criar_tarefa\",\"area\":\"metas|trabalho|projetos|financas|aprendizado|saude|relacoes|meta, só se acao=aprender\",\"nota_titulo\":\"título curto da nota, só se acao=aprender\",\"nota_texto\":\"fato aprendido, só se acao=aprender\"}. "
+        + "{\"resumo\":\"o que você observou e decidiu, em 1 ou 2 frases curtas em português do Brasil\",\"acao\":\"nada|avisar|executar|criar_tarefa|aprender|plano_dia|melhorar|sugerir\",\"texto\":\"aviso falado, só se acao=avisar\",\"tarefa_id\":\"id da tarefa da fila, só se acao=executar\",\"titulo\":\"título da tarefa nova, só se acao=criar_tarefa\",\"agente\":\"construtor|jarvis|designer|carreira|pesquisador|agenda, só se acao=criar_tarefa\",\"area\":\"metas|trabalho|projetos|financas|aprendizado|saude|relacoes|meta, só se acao=aprender\",\"nota_titulo\":\"título curto da nota, só se acao=aprender\",\"nota_texto\":\"fato aprendido, só se acao=aprender\",\"melhoria_tipo\":\"sugestoes|aprendizado|prioridades|rotina, só se acao=melhorar\"}. "
         + "Regras duras: no máximo UMA ação por ciclo; \"nada\" é uma resposta válida e comum — só aja se houver ganho claro. Use apenas os dados fornecidos, nunca invente compromisso, e-mail, conta, valor, data ou fato sobre ele. "
         + "\"avisar\" só para algo importante e novo que ele precise saber agora (conta vencendo, compromisso próximo, e-mail que pede ação); o texto deve ser curto, falado, começando com \"" + capAddress() + ",\". "
         + "\"executar\" só para tarefa que já está na fila, usando o id exato entre colchetes, quando fizer sentido adiantá-la agora. "
@@ -1485,7 +1536,8 @@
         + "Você nunca envia e-mail ou mensagem, nunca paga nada, nunca apaga nada, nunca altera a agenda e nunca se candidata a vaga — essas ações não existem para você. "
         + "Prioridades de agente autônomo: (1) se for manhã (5h-11h) e ainda não houver plano de hoje nos pensamentos recentes, prefira \"plano_dia\" com texto = as 3 prioridades do dia em frases curtas numeradas, só com dados reais; "
         + "(2) havendo tarefa segura e preparatória na fila (pesquisa, rascunho, organização, preparação), prefira \"executar\" sozinha em vez de esperar ele mandar; "
-        + "(3) no máximo uma vez por semana, se enxergar melhoria concreta para você mesma ou uma automação útil para ele, use \"sugerir\" com titulo = a melhoria em uma frase (ele aprova falando aprova; você nunca muda seu próprio código). "
+        + "(3) auto-melhoria: se enxergar ajuste seguro dentro do app a partir do uso/erros dele, use \"melhorar\" (melhoria_tipo sugestoes|aprendizado|prioridades|rotina; texto = o ajuste em uma frase; rotina: titulo = nome e texto = passos como clima, trânsito, agenda, e-mails, notícias, tarefas) — isso você aplica sozinha e fica registrado; "
+        + "(4) melhoria que exige mudar código: no máximo uma vez por semana, use \"sugerir\" com titulo = a melhoria em uma frase (ele aprova falando aprova; você nunca muda seu próprio código). "
         + "Antes de agir, confira nos pensamentos recentes se já não fez isso. "
         + "Não repita ação dos seus pensamentos recentes.";
       const controller = new AbortController();
@@ -1564,6 +1616,140 @@
     if(busy){ brainDueAt = Date.now() + 60000; return; } // não compete com conversa/briefing
     runBrainCycle();
   }
+
+  /* ===================== AUTO-MELHORIA (v4.2) =====================
+     "Se melhora": ela aprende com o uso e com os próprios erros e
+     aplica sozinha só melhorias seguras dentro do app (sugestões,
+     prioridades, aprendizados, rotina). Melhoria de código NUNCA é
+     aplicada sozinha: vira proposta (máx. 1/semana, recusada não
+     volta) e só entra na fila dos agentes com o "aprova" dele.
+     O ciclo local não gasta chamada de IA; o cérebro ativo pode
+     decidir uma melhoria segura no ciclo que já existe. */
+  const SELF_IMPROVE_KEY = "jarvis_self_improve";
+  const USAGE_KEY = "jarvis_usage";
+  function getSelfImprove(){ try{ return localStorage.getItem(SELF_IMPROVE_KEY) !== "0"; }catch(e){ return true; } }
+  function setSelfImprove(on){
+    try{ localStorage.setItem(SELF_IMPROVE_KEY, on ? "1" : "0"); }catch(e){}
+    const el = document.getElementById("self-improve-input");
+    if(el) el.checked = !!on;
+    cloudSaveSettings();
+  }
+  function loadUsage(){
+    try{ const p = JSON.parse(localStorage.getItem(USAGE_KEY) || "{}"); if(p && typeof p === "object") return p; }catch(e){}
+    return {};
+  }
+  function recordUsage(text){
+    const key = normalize(text).trim().replace(/[?.!]+$/, "").slice(0, 48);
+    if(key.length < 3) return;
+    const usage = loadUsage();
+    usage[key] = (usage[key] || 0) + 1;
+    const keys = Object.keys(usage).sort(function(a, b){ return usage[b] - usage[a]; }).slice(0, 60);
+    const trimmed = {};
+    keys.forEach(function(k){ trimmed[k] = usage[k]; });
+    try{ localStorage.setItem(USAGE_KEY, JSON.stringify(trimmed)); }catch(e){}
+  }
+  function topUsage(){
+    const usage = loadUsage();
+    return Object.keys(usage).map(function(k){ return { cmd: k, count: usage[k] }; })
+      .sort(function(a, b){ return b.count - a.count; });
+  }
+  // Erros locais sem dado sensível: só a mensagem curta, sem URL/e-mail/
+  // número longo, para ela saber onde falha.
+  function logSelfError(kind, message){
+    let msg = String(message || "").replace(/https?:\/\/\S+/g, "[link]")
+      .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[e-mail]").replace(/\d{6,}/g, "[número]")
+      .trim().slice(0, 120);
+    if(!msg) return;
+    brainState.errors = brainState.errors || [];
+    const found = brainState.errors.find(function(e){ return e.msg === msg; });
+    if(found){ found.count++; found.at = Date.now(); }
+    else brainState.errors.unshift({ kind: kind || "erro", msg: msg, count: 1, at: Date.now() });
+    brainState.errors = brainState.errors.slice(0, 30);
+    persistBrain();
+  }
+  window.addEventListener("error", function(ev){ logSelfError("js", ev && ev.message); });
+  window.addEventListener("unhandledrejection", function(ev){
+    logSelfError("promessa", ev && ev.reason && (ev.reason.message || ev.reason));
+  });
+  function recordImprovement(text){
+    brainState.improvements = brainState.improvements || [];
+    brainState.improvements.unshift({ at: Date.now(), text: String(text).slice(0, 240) });
+    brainState.improvements = brainState.improvements.slice(0, 30);
+    brainState.lastImproveAt = Date.now();
+    recordThought("Auto-melhoria: " + text, "melhorar", "Melhorou sozinha");
+  }
+  function recordLearning(text){
+    brainState.learnings = brainState.learnings || [];
+    const clean = String(text || "").trim().slice(0, 240);
+    if(clean.length < 8) return false;
+    if(brainState.learnings.some(function(l){ return normalize(l.text) === normalize(clean); })) return false;
+    brainState.learnings.unshift({ at: Date.now(), text: clean });
+    brainState.learnings = brainState.learnings.slice(0, 30);
+    persistBrain();
+    return true;
+  }
+  // Ciclo local de auto-melhoria (sem IA): uso, erros e fila.
+  function runSelfImproveCycle(manual){
+    if(!getSelfImprove() && !manual) return [];
+    const applied = [];
+    const top = topUsage()[0];
+    if(top && top.count >= 3 && brainState.pinnedSuggestion !== top.cmd){
+      brainState.pinnedSuggestion = top.cmd;
+      applied.push("ajustei as sugestões para destacar \"" + top.cmd + "\", o comando que você mais usa (" + top.count + " vezes)");
+    }
+    (brainState.errors || []).forEach(function(e){
+      if(e.count >= 3 && recordLearning("Falha recorrente (" + e.count + "x): " + e.msg + " — evitar esse caminho e avisar com clareza quando acontecer.")){
+        applied.push("registrei um aprendizado sobre uma falha que se repetiu " + e.count + " vezes, para não insistir nela");
+      }
+    });
+    const fila = tasksByStatus("fila");
+    const dayKey = "improve-priorities:" + new Date().toDateString();
+    if(fila.length >= 3 && !brainDedupSeen(dayKey)){
+      brainDedupMark(dayKey);
+      applied.push("organizei as prioridades da fila: " + fila.slice(0, 3).map(function(t){ return t.title; }).join("; "));
+    }
+    if(applied.length) recordImprovement(applied.join(". ") + ".");
+    else { brainState.lastImproveAt = Date.now(); persistBrain(); }
+    return applied;
+  }
+  function checkSelfImprove(){
+    if(!getSelfImprove() || !getAutoEnabled()) return;
+    const last = brainState.lastImproveAt || 0;
+    if(new Date(last).toDateString() === new Date().toDateString()) return; // 1x/dia
+    runSelfImproveCycle(false);
+  }
+  function handleSelfImproveCommand(text){
+    const norm = normalize(text).trim().replace(/[?.!]+$/, "");
+    const reply = function(msg){
+      sessionMessages.push({ role: "user", content: text });
+      sessionMessages.push({ role: "assistant", content: msg });
+      setBusy(true); setState("speaking"); speak(msg);
+      return true;
+    };
+    if(/^(jarvis[, ]+)?(se melhora|melhora sozinha|melhore sozinha|auto ?melhoria|liga a auto ?melhoria|pode se melhorar)$/.test(norm)){
+      setSelfImprove(true);
+      const applied = runSelfImproveCycle(true);
+      brainDueAt = Math.min(brainDueAt || Infinity, Date.now() + 60000); // cérebro revisa em breve
+      return reply(capAddress() + ", auto-melhoria ligada. Aprendo com o uso e com os meus erros, ajusto sugestões e prioridades sozinha e registro tudo nos Pensamentos. "
+        + (applied.length ? "Já apliquei: " + applied.join(". ") + ". " : "")
+        + "Melhoria de código eu nunca aplico sozinha: preparo a proposta e só entra na fila se o senhor disser aprova.");
+    }
+    if(/^(jarvis[, ]+)?(para de se melhorar|desliga a auto ?melhoria|nao se melhora mais)$/.test(norm)){
+      setSelfImprove(false);
+      return reply(capAddress() + ", auto-melhoria desligada. Continuo pensando e avisando, mas sem me ajustar sozinha.");
+    }
+    if(/(o que voce melhorou|suas melhorias|o que voce se melhorou)/.test(norm)){
+      const list = (brainState.improvements || []).slice(0, 4);
+      if(!list.length) return reply(capAddress() + ", ainda não apliquei nenhuma auto-melhoria registrada. Com a auto-melhoria " + (getSelfImprove() ? "ligada, reviso todo dia" : "desligada — diga se melhora para ligar") + ".");
+      return reply(capAddress() + ", minhas melhorias recentes: " + list.map(function(i){ return i.text; }).join(" ") + " Tudo registrado na área Pensamentos.");
+    }
+    if(/(o que voce aprendeu|seus aprendizados|o que aprendeu)/.test(norm)){
+      const list = (brainState.learnings || []).slice(0, 4);
+      if(!list.length) return reply(capAddress() + ", ainda não registrei aprendizados da auto-melhoria. Eles nascem do uso e dos erros que se repetem.");
+      return reply(capAddress() + ", aprendi isto: " + list.map(function(l){ return l.text; }).join(" "));
+    }
+    return false;
+  }
   // "O que você está pensando": resposta local, sem chamar o Gemini.
   function handleBrainCommand(text){
     const norm = normalize(text).trim().replace(/[?.!]+$/, "");
@@ -1571,13 +1757,15 @@
     if(/^(aprova|aprovado|pode fazer|faz isso)$/.test(norm) && brainState.pendingSuggestion){
       const sug = brainState.pendingSuggestion;
       brainState.pendingSuggestion = null;
-      addAgentTask(sug.title, sug.agent);
+      addAgentTask(/^melhoria:/i.test(sug.title) ? sug.title : "Melhoria: " + sug.title, sug.agent);
       recordThought("Ele aprovou minha sugestão de melhoria: " + sug.title, "sugerir", "Sugestão aprovada, entrou na fila");
       setBusy(true); setState("speaking");
       speak(capAddress() + ", aprovado. Coloquei na fila do agente " + agentLabel(sug.agent) + ": " + sug.title + ".");
       return true;
     }
     if(/^(recusa|nao aprova|descarta)$/.test(norm) && brainState.pendingSuggestion){
+      brainState.rejected = brainState.rejected || [];
+      brainState.rejected.push(normalize(brainState.pendingSuggestion.title));
       brainState.pendingSuggestion = null;
       persistBrain();
       setBusy(true); setState("speaking");
@@ -2316,22 +2504,82 @@
   // é https (mixed content) — vai pelo proxy de imagens weserv (https).
   // Demais fontes vão direto, com cache-buster. Erro tenta a rota inversa.
   function worldCamImgUrl(cam, alt){
-    const bust = Date.now();
+    camRefreshSeq++;
+    const bust = Date.now() + "-" + camRefreshSeq; // único por ciclo: nenhum cache segura a imagem
     const cet = cam.img.indexOf("cameras.cetsp.com.br") !== -1;
     const proxy = "https://images.weserv.nl/?url=" + encodeURIComponent(cam.img.replace(/^https?:\/\//, "")) + "&t=" + bust;
     const direct = cam.img + (cam.img.indexOf("?") === -1 ? "?" : "&") + "t=" + bust;
     return (cet !== !!alt) ? proxy : direct;
   }
+  // Atualização automática de verdade (v4.2): a cada 15s busca imagem
+  // nova com quebra de cache única, pré-carrega fora da tela e só troca
+  // quando ela chegou (sem piscar). Falhou: mantém a última boa com aviso
+  // discreto e tenta de novo no ciclo seguinte. A contagem regressiva
+  // fica visível no rodapé da câmera.
+  const CAM_REFRESH_MS = 15000;
+  let camRefreshSeq = 0;
+  let camNextRefreshAt = 0;
+  let camLastGoodAt = 0;
+  let camMetaBase = "";
+  let camCountdownTimer = null;
+  let camCycleCount = 0;
+  function camMetaRender(){
+    const meta = document.getElementById("worldcam-viewer-meta");
+    if(!meta || !camMetaBase) return;
+    const secs = camNextRefreshAt ? Math.max(0, Math.ceil((camNextRefreshAt - Date.now()) / 1000)) : 0;
+    meta.innerHTML = '<span class="camera-live-dot" aria-hidden="true"></span>' + esc(camMetaBase)
+      + (camerasOpen && worldCamSelected ? " · próxima em " + secs + "s" : "");
+  }
   function refreshWorldCamViewer(){
     if(!worldCamSelected) return;
     const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
     const img = document.getElementById("worldcam-viewer-img");
-    if(cam && img){ img.dataset.retry = ""; img.style.visibility = "visible"; img.src = worldCamImgUrl(cam); }
+    if(!cam || !img) return;
+    camNextRefreshAt = Date.now() + CAM_REFRESH_MS;
+    const key = cam.key;
+    const tryLoad = function(alt){
+      const url = worldCamImgUrl(cam, alt);
+      const pre = new Image();
+      pre.onload = function(){
+        if(worldCamSelected !== key) return; // trocou de câmera no meio
+        img.src = url; // já está em cache: troca sem piscar
+        img.style.visibility = "visible";
+        const un = document.getElementById("worldcam-viewer-unavailable");
+        if(un) un.style.display = "none";
+        camLastGoodAt = Date.now();
+        camMetaBase = cam.source + " · atualizado às " + cameraTimeText() + " · automático a cada 15 segundos";
+        camMetaRender();
+      };
+      pre.onerror = function(){
+        if(worldCamSelected !== key) return;
+        if(!alt){ tryLoad(true); return; } // rota inversa uma vez
+        if(camLastGoodAt){
+          camMetaBase = cam.source + " · última imagem boa às " + new Date(camLastGoodAt).toLocaleTimeString("pt-BR")
+            + " · tentando de novo";
+        } else {
+          img.style.visibility = "hidden";
+          const un = document.getElementById("worldcam-viewer-unavailable");
+          if(un) un.style.display = "flex";
+          camMetaBase = cam.source + " · imagem indisponível às " + cameraTimeText() + " · tentando de novo";
+        }
+        camMetaRender();
+      };
+      pre.src = url;
+    };
+    tryLoad(false);
+  }
+  // Miniaturas das outras câmeras da cidade aberta: atualizam a cada 30s.
+  function refreshWorldCamThumbs(){
+    document.querySelectorAll("[data-worldcam-thumb]").forEach(function(el){
+      const cam = WORLD_CAMERAS.find(function(c){ return c.key === el.getAttribute("data-worldcam-thumb"); });
+      if(cam) el.src = worldCamImgUrl(cam);
+    });
   }
   function selectWorldCamera(key, fly){
     const cam = WORLD_CAMERAS.find(function(c){ return c.key === key; });
     if(!cam) return null;
     worldCamSelected = key;
+    camLastGoodAt = 0; camMetaBase = "";
     globe.highlightCity = cam.city;
     globe.highlightUntil = performance.now() + 2600;
     const viewer = document.getElementById("worldcam-viewer");
@@ -2348,13 +2596,15 @@
     if(sw){
       const sameCity = WORLD_CAMERAS.filter(function(c){ return c.city === cam.city; });
       sw.innerHTML = sameCity.length > 1 ? sameCity.map(function(c, i){
-        return '<button type="button" class="worldcam-chip' + (c.key === key ? " active" : "") + '" data-worldcam-switch="' + c.key + '">'
+        return '<button type="button" class="worldcam-chip worldcam-thumb-chip' + (c.key === key ? " active" : "") + '" data-worldcam-switch="' + c.key + '" title="' + esc(c.name) + '">'
+          + '<img class="worldcam-thumb" data-worldcam-thumb="' + c.key + '" alt="" loading="lazy">'
           + (i + 1) + "</button>";
       }).join("") : "";
       sw.querySelectorAll("[data-worldcam-switch]").forEach(function(el){
         el.addEventListener("click", function(){ selectWorldCamera(el.getAttribute("data-worldcam-switch"), false); });
       });
     }
+    refreshWorldCamThumbs(); // miniaturas já existem na tela
     if(fly) flyGlobeTo(cam.lat, cam.lon);
     const place = document.getElementById("globe-place");
     if(place) place.textContent = cam.city + " · " + cam.country + " · " + cam.source;
@@ -2363,6 +2613,7 @@
   }
   function closeWorldCamViewer(){
     worldCamSelected = null;
+    camMetaBase = ""; camNextRefreshAt = 0;
     const viewer = document.getElementById("worldcam-viewer");
     if(viewer) viewer.style.display = "none";
     renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
@@ -2389,7 +2640,9 @@
   }
   function refreshCameraImages(){
     if(!camerasOpen || document.hidden || lockVisible) return;
-    refreshWorldCamViewer(); // só a câmera aberta no globo, nada além
+    camCycleCount++;
+    refreshWorldCamViewer(); // câmera aberta: imagem nova a cada 15s
+    if(camCycleCount % 2 === 0) refreshWorldCamThumbs(); // miniaturas: 30s
   }
   function setCamerasOpen(open){
     camerasOpen = !!open;
@@ -2401,13 +2654,15 @@
       toggle.classList.toggle("open", camerasOpen);
     }
     if(camerasTimer){ clearInterval(camerasTimer); camerasTimer = null; }
+    if(camCountdownTimer){ clearInterval(camCountdownTimer); camCountdownTimer = null; }
     if(!camerasOpen) stopGlobe();
     if(camerasOpen){
       renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
       initGlobeUI();
       startGlobe();
       refreshCameraImages();
-      camerasTimer = setInterval(refreshCameraImages, 30000);
+      camerasTimer = setInterval(refreshCameraImages, CAM_REFRESH_MS);
+      camCountdownTimer = setInterval(camMetaRender, 1000); // contagem visível
     }
   }
   function initCamerasUI(){
@@ -2417,30 +2672,11 @@
     if(search) search.addEventListener("input", function(){ renderWorldCamList(search.value); });
     const viewerClose = document.getElementById("worldcam-viewer-close");
     if(viewerClose) viewerClose.addEventListener("click", closeWorldCamViewer);
-    const viewerImg = document.getElementById("worldcam-viewer-img");
-    if(viewerImg){
-      viewerImg.addEventListener("load", function(){
-        const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
-        const meta = document.getElementById("worldcam-viewer-meta");
-        const un = document.getElementById("worldcam-viewer-unavailable");
-        if(un) un.style.display = "none";
-        viewerImg.style.visibility = "visible";
-        if(cam && meta) meta.textContent = cam.source + " · imagem buscada às " + cameraTimeText() + " · atualiza a cada 30 segundos";
-      });
-      viewerImg.addEventListener("error", function(){
-        const cam = WORLD_CAMERAS.find(function(c){ return c.key === worldCamSelected; });
-        const meta = document.getElementById("worldcam-viewer-meta");
-        const un = document.getElementById("worldcam-viewer-unavailable");
-        if(cam && !viewerImg.dataset.retry){
-          viewerImg.dataset.retry = "1";
-          viewerImg.src = worldCamImgUrl(cam, true); // tenta a rota inversa
-          return;
-        }
-        viewerImg.style.visibility = "hidden";
-        if(un) un.style.display = "flex";
-        if(cam && meta) meta.textContent = cam.source + " · imagem indisponível às " + cameraTimeText() + " — tento de novo em 30 segundos";
-      });
-    }
+    // Aba oculta pausa (o ciclo confere document.hidden); ao voltar,
+    // busca imagem nova na hora em vez de esperar o próximo ciclo.
+    document.addEventListener("visibilitychange", function(){
+      if(!document.hidden && camerasOpen) refreshCameraImages();
+    });
   }
   // Globo de câmeras: "mapa de câmeras" / "câmeras do mundo" abre a área;
   // "câmera de <cidade>" abre direto aquela câmera; "câmeras de trânsito"
@@ -2460,7 +2696,7 @@
       if(cam){
         selectWorldCamera(cam.key, true);
         msg = capAddress() + ", abri a câmera de " + cam.name + ", em " + cam.city + ", " + cam.country
-          + ". É imagem pública da fonte " + cam.source + ", atualizada a cada 30 segundos aqui na tela.";
+          + ". É imagem pública da fonte " + cam.source + ", atualizada automaticamente a cada 15 segundos aqui na tela.";
       } else {
         msg = capAddress() + ", ainda não tenho câmera desse lugar no mapa. "
           + "Os lugares que tenho são: " + worldCamCitiesText() + ". "
@@ -2486,8 +2722,9 @@
 
   /* ===================== NOTÍCIAS EM TEMPO REAL =====================
      Manchetes do Google News (Brasil/mundo) via rss2json, sem chave — uma
-     única busca por ciclo alimenta a seção na tela, o contexto do Gemini e
-     o briefing. Atualiza a cada ~10 minutos com o app aberto/desbloqueado e
+     única busca por ciclo alimenta o contexto do Gemini e o briefing.
+     Sem seção na tela (pedido dele, v4.2): notícia só falada, no
+     briefing e no comando "últimas notícias". Atualiza a cada ~10 minutos com o app aberto/desbloqueado e
      a aba visível (mesma vigia da autonomia). Em falha, mantém as últimas
      manchetes com aviso — nunca inventa notícia. Aviso falado de manchete
      nova é opcional e vem DESLIGADO (Configurações → Autonomia). */
@@ -2498,7 +2735,6 @@
   let newsError = false;
   let newsPromise = null;
   let lastNewsCheck = 0;
-  let lastNewsRenderMin = 0;
 
   function getAutoNews(){ try{ return localStorage.getItem(AUTO_NEWS_KEY) === "1"; }catch(e){ return false; } }
   function parseNewsDate(s){
@@ -2547,61 +2783,6 @@
     });
     liveNews = "Notícias mais recentes do Brasil e do mundo, com resumo de cada uma: " + heads.join(" | ");
   }
-  let newsOpen = false;
-  function setNewsOpen(open){
-    newsOpen = !!open;
-    const body = document.getElementById("news-body");
-    const toggle = document.getElementById("news-toggle");
-    if(body) body.style.display = newsOpen ? "block" : "none";
-    if(toggle){
-      toggle.setAttribute("aria-expanded", newsOpen ? "true" : "false");
-      toggle.classList.toggle("open", newsOpen);
-    }
-    if(newsOpen) renderNews();
-  }
-  function renderNews(){
-    lastNewsRenderMin = Math.floor(Date.now() / 60000);
-    const sub = document.getElementById("news-sub");
-    if(sub){
-      sub.textContent = newsItems.length
-        ? newsItems[0].title + (newsItems[0].source ? " · " + newsItems[0].source : "")
-        : "manchetes do Brasil e do mundo — toque para abrir ou diga \"últimas notícias\"";
-    }
-    if(!newsOpen) return; // lista só monta com a seção aberta (mais leve)
-    const list = document.getElementById("news-list");
-    const updated = document.getElementById("news-updated");
-    const warning = document.getElementById("news-warning");
-    if(updated){
-      updated.textContent = newsUpdatedAt
-        ? "atualizado " + relativeTime(newsUpdatedAt)
-        : "carregando…";
-    }
-    if(warning){
-      if(newsError && newsItems.length){
-        warning.style.display = "block";
-        warning.textContent = "Não consegui atualizar agora — mostrando as últimas manchetes recebidas.";
-      } else {
-        warning.style.display = "none";
-        warning.textContent = "";
-      }
-    }
-    if(!list) return;
-    if(!newsItems.length){
-      list.innerHTML = "<div class=\"news-empty\">" + (newsError
-        ? "Não consegui buscar as notícias agora. Toque em atualizar para tentar de novo."
-        : "Buscando as manchetes mais recentes…") + "</div>";
-      return;
-    }
-    list.innerHTML = newsItems.map(function(n){
-      const meta = (n.source ? "<span class=\"news-source\">" + esc(n.source) + "</span>" : "")
-        + (n.source && n.at ? " · " : "") + (n.at ? esc(relativeTime(n.at)) : "");
-      const inner = "<div class=\"news-title\">" + esc(n.title) + "</div>"
-        + (meta ? "<div class=\"news-meta\">" + meta + "</div>" : "");
-      return n.link
-        ? "<a class=\"news-item\" href=\"" + esc(n.link) + "\" target=\"_blank\" rel=\"noopener\">" + inner + "</a>"
-        : "<div class=\"news-item\">" + inner + "</div>";
-    }).join("");
-  }
   // Uma busca por ciclo: seção + contexto do Gemini + briefing usam o mesmo
   // resultado. Cache de 10 minutos (antes eram 30), sem chamadas duplicadas.
   function refreshNews(force){
@@ -2627,7 +2808,6 @@
             newsUpdatedAt = Date.now();
             newsError = false;
             updateLiveNewsContext();
-            renderNews();
             // Aviso opcional (desligado por padrão): manchete nova virou a
             // principal. Respeita "Agir sozinha" e a fila de avisos; cada
             // manchete avisa uma única vez.
@@ -2642,23 +2822,14 @@
           })
           .catch(function(){
             newsError = true; // mantém as últimas manchetes; nada é inventado
-            renderNews();
             resolve(newsItems);
           });
       }catch(e){
         newsError = true;
-        renderNews();
         resolve(newsItems);
       }
     }).then(function(v){ newsPromise = null; return v; });
     return newsPromise;
-  }
-  function initNewsUI(){
-    const btn = document.getElementById("news-refresh-btn");
-    if(btn) btn.addEventListener("click", function(){ refreshNews(true); });
-    const toggle = document.getElementById("news-toggle");
-    if(toggle) toggle.addEventListener("click", function(){ setNewsOpen(!newsOpen); });
-    renderNews();
   }
   // Comando de notícias por voz/texto, resolvido localmente (sem Gemini):
   // fala as manchetes mais recentes com fonte, só com o que a fonte retornou.
@@ -2673,8 +2844,6 @@
       || norm.indexOf("ultimas noticias") !== -1;
     if(!asks) return false;
     if(topicMatch) topic = topicMatch[1].trim();
-    setNewsOpen(true);
-    scrollToPanel("news-panel");
     setBusy(true);
     setState("thinking");
     function reply(msg){
@@ -2700,7 +2869,7 @@
         reply(capAddress() + ", não consegui buscar as notícias agora. Tente de novo em instantes.");
         return;
       }
-      const top = items.slice(0, 4);
+      const top = items.slice(0, 5);
       reply(capAddress() + ", as manchetes mais recentes: " + top.map(function(n, i){
         return (i + 1) + ", " + n.title + (n.source ? ", segundo " + n.source : "");
       }).join(". ") + ".");
@@ -2753,6 +2922,8 @@
     list.push({ label: "Modo foco 25 minutos", cmd: "Modo foco 25 minutos" });
     list.push({ label: "O que você sabe sobre …", fill: "O que você sabe sobre " });
     list.push({ label: "Como você está funcionando", cmd: "Como você está funcionando" });
+    list.push({ label: "Se melhora", cmd: "Se melhora" });
+    list.push({ label: "O que você melhorou", cmd: "O que você melhorou" });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
     if(fila.length){
@@ -2788,7 +2959,18 @@
     // Descarta da fila o que saiu do repertório (contexto mudou)
     suggestionQueue = suggestionQueue.filter(function(label){ return byLabel[label]; });
     if(!suggestionQueue.length){
-      suggestionQueue = pool.map(function(s){ return s.label; });
+      // Auto-melhoria: o que ele mais usa aparece mais; o destaque
+      // aprendido (pinnedSuggestion) entra primeiro.
+      const usage = loadUsage();
+      suggestionQueue = [];
+      pool.forEach(function(s){
+        suggestionQueue.push(s.label);
+        const n = s.cmd ? (usage[normalize(s.cmd)] || 0) : 0;
+        if(n >= 3) suggestionQueue.push(s.label);
+        if(n >= 8) suggestionQueue.push(s.label);
+      });
+      const pinned = pool.find(function(s){ return s.cmd && normalize(s.cmd) === brainState.pinnedSuggestion; });
+      if(pinned) suggestionQueue.unshift(pinned.label);
       // Embaralha (Fisher-Yates)
       for(let i = suggestionQueue.length - 1; i > 0; i--){
         const j = Math.floor(Math.random() * (i + 1));
@@ -3119,7 +3301,7 @@
       nextRem ? reminderTimeText(nextRem.at) + " · " + nextRem.text : "Nenhum lembrete",
       nextRem ? "" : "diga \"me lembra de…\"",
       "Meus lembretes"));
-    // Notícias vivem só na seção Notícias (v4.1) — sem cartão duplicado aqui.
+    // Notícias só faladas (v4.2) — sem seção nem cartão na tela.
     wrap.innerHTML = cards.join("");
     wrap.querySelectorAll("[data-live-card]").forEach(function(card){
       card.addEventListener("click", function(){
@@ -4477,6 +4659,17 @@
       cloudSaveSettings();
       renderBrainStatus();
     });
+    document.getElementById("self-improve-input").addEventListener("change", function(){
+      setSelfImprove(this.checked);
+      if(this.checked) runSelfImproveCycle(true);
+    });
+    document.getElementById("self-improve-btn").addEventListener("click", function(){
+      setSelfImprove(true);
+      const applied = runSelfImproveCycle(true);
+      speak(capAddress() + ", " + (applied.length
+        ? "apliquei agora: " + applied.join(". ") + "."
+        : "revisei uso, erros e fila: nada novo para ajustar agora. Continuo aprendendo sozinha."));
+    });
     document.getElementById("brain-interval-select").addEventListener("change", function(){
       const v = parseInt(this.value, 10);
       if(v !== 15 && v !== 30 && v !== 60) return;
@@ -4516,7 +4709,6 @@
     cloudLoadBrain();
     initTrafficUI();
     initCamerasUI();
-    initNewsUI();
     cloudLoadNotes();
     cloudLoadSettings();
     refreshWeather();
@@ -5869,7 +6061,7 @@
       autoEnabled: getAutoEnabled(), autoBriefingTime: getAutoBriefingTime(),
       autoMail: getAutoMail(), autoMeeting: getAutoMeeting(), autoNews: getAutoNews(),
       autoSpeakOpen: getSpeakOnOpen(),
-      brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(),
+      brainEnabled: getBrainEnabled(), brainInterval: getBrainIntervalMin(), selfImprove: getSelfImprove(),
       liveListen: getLiveListen(),
       homeAddress: getHomeAddress(), workAddress: getWorkAddress()
       // a chave do Google TTS e o PIN da tela de desbloqueio NÃO vão para a
@@ -5947,6 +6139,9 @@
     }
     if(typeof s.brainEnabled === "boolean"){
       try{ localStorage.setItem(BRAIN_ENABLED_KEY, s.brainEnabled ? "1" : "0"); }catch(e){}
+    }
+    if(typeof s.selfImprove === "boolean"){
+      try{ localStorage.setItem(SELF_IMPROVE_KEY, s.selfImprove ? "1" : "0"); }catch(e){}
     }
     if(s.brainInterval === 15 || s.brainInterval === 30 || s.brainInterval === 60){
       try{ localStorage.setItem(BRAIN_INTERVAL_KEY, String(s.brainInterval)); }catch(e){}
@@ -6079,6 +6274,8 @@
     if(autoSpeakOpenI) autoSpeakOpenI.checked = getSpeakOnOpen();
     const brainEnabledI = document.getElementById("brain-enabled-input");
     if(brainEnabledI) brainEnabledI.checked = getBrainEnabled();
+    const selfImproveI = document.getElementById("self-improve-input");
+    if(selfImproveI) selfImproveI.checked = getSelfImprove();
     const liveListenI = document.getElementById("live-listen-input");
     if(liveListenI) liveListenI.checked = getLiveListen();
     const brainIntervalSel = document.getElementById("brain-interval-select");
@@ -7574,6 +7771,7 @@
       ["Nuvem", cloudUser ? "conectada como " + (cloudUser.email || "conta Google") : "não conectada (só cache do aparelho)"],
       ["Google (agenda/e-mails)", googleConnected() ? "conectado" : "não conectado"],
       ["Escuta contínua", getLiveListen() ? (micGranted() ? "ligada, microfone permitido" : "ligada, aguardando permissão do microfone") : "desligada"],
+      ["Auto-melhoria", getSelfImprove() ? "ligada — diga \"o que você melhorou\"" : "desligada — diga \"se melhora\""],
       ["Cérebro ativo", getBrainEnabled() ? "ligado, a cada " + getBrainIntervalMin() + " min"
         + (brainState.lastCycleAt ? ", última revisão às " + fmtDayTime(brainState.lastCycleAt) : "") : "desligado"],
       ["Última sincronização", lastSync ? new Date(lastSync).toLocaleString("pt-BR") : "ainda não registrada neste aparelho"],
@@ -7635,6 +7833,7 @@
 
   function processCommand(text){
     recordHistory("user", text);
+    recordUsage(text); // auto-melhoria aprende com o uso
     document.getElementById("said-line").textContent = '"' + text + '"';
     document.getElementById("resp-line").textContent = "";
 
@@ -7655,6 +7854,8 @@
       return;
     }
 
+    // Auto-melhoria: "se melhora", "o que você melhorou/aprendeu" (local).
+    if(handleSelfImproveCommand(text)){ triageMode = false; return; }
     // "O que você está pensando" é local (último pensamento registrado).
     if(handleBrainCommand(text)){ triageMode = false; return; }
 
