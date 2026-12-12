@@ -47,5 +47,5 @@ Formato para novas linhas: `branch — o que mexe — quem`.
 
 Formato: `data · quem · o que fez · o que falta`.
 
-- 12/12 · Claude · criei este arquivo e abri o PR #1 · falta o Wesley revisar e fazer o merge.
+- 12/12 · Claude · criei a primeira versão deste arquivo (PR #2, fechado como duplicado: o arquivo agora é só o COORDENACAO.md) e abri o PR #1 com a v4.3 · falta o Wesley revisar e fazer o merge do PR #1.
 - 12/12 · Muse · revisei e testei o PR #1 (aprovado nos testes) e publiquei este arquivo no repositório a pedido do Wesley, para valer o fluxo de recados sem ele copiar e colar · falta o merge do PR #1 e o checklist de sincronização do Wesley.
