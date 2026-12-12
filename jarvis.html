@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v4.0 · REBUILD</div>
+    <div class="boot-version">v4.1 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -110,15 +110,132 @@
     <div id="live-cards" class="live-cards" aria-label="Resumo ao vivo"></div>
 
 
-    <!-- ===== TIMERS / CRONÔMETRO ===== -->
-    <div class="brain-panel timers-panel" id="timers-panel" style="display:none">
+    <!-- ===== BRIEFING EM PARTES ===== -->
+    <div class="brain-panel briefing-panel" id="briefing-panel" style="display:none">
       <div class="brain-top">
         <div>
-          <div class="brain-title">⏱️ TIMER</div>
-          <div class="brain-sub">diga "timer de 10 minutos" ou "inicia o cronômetro"</div>
+          <div class="brain-title">☀️ BRIEFING</div>
+          <div class="brain-sub">falado por partes, com os cartões acompanhando — ela fala sozinha ao abrir; diga "bom dia", "boa tarde" ou "resumo do dia"</div>
+        </div>
+        <div class="brain-right">
+          <span id="briefing-status" class="brain-count"></span>
+          <button id="briefing-close-btn" class="icon-btn" title="Fechar briefing">✕</button>
         </div>
       </div>
-      <div id="timers-list" class="timers-list"></div>
+      <div id="briefing-cards" class="briefing-cards"></div>
+    </div>
+
+    <!-- ===== AGENTES ===== -->
+    <div class="brain-panel agents-panel" id="agents-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🛰️ AGENTES</div>
+          <div class="brain-sub">orquestração de tarefas — diga "adiciona tarefa" ou "minhas tarefas"</div>
+        </div>
+        <div class="brain-right">
+          <span id="agents-count" class="brain-count"></span>
+        </div>
+      </div>
+      <div id="agents-network"></div>
+      <div class="agent-add-row">
+        <input id="agent-task-input" type="text" placeholder="Nova tarefa" maxlength="120">
+        <select id="agent-task-agent" title="Agente responsável"></select>
+        <button id="agent-task-add-btn">Adicionar</button>
+      </div>
+      <div id="agents-board" class="agents-board"></div>
+      <div class="thoughts-head">
+        <div>
+          <div class="brain-title">🧠 PENSAMENTOS</div>
+          <div class="brain-sub">ela revisa o seu momento sozinha e decide o que fazer — pergunte "o que você está pensando"</div>
+        </div>
+        <span id="brain-status" class="brain-count"></span>
+      </div>
+      <div id="brain-thoughts" class="thoughts-list"></div>
+    </div>
+
+    <!-- ===== SECOND BRAIN ===== -->
+    <div class="brain-panel">
+      <div class="brain-top">
+        <div>
+          <div class="brain-title">🧠 SECOND BRAIN</div>
+          <div class="brain-sub">o contexto vivo que molda cada resposta do Jarvis</div>
+        </div>
+        <div class="brain-right">
+          <span id="brain-count" class="brain-count">0 notas · 0 áreas</span>
+          <span id="cloud-status" class="cloud-status" style="font-size:12px;color:#8a90a6">☁️ …</span>
+          <button id="add-note-btn" class="icon-btn" title="Nova nota">+</button>
+          <button id="reload-graph-btn" class="icon-btn" title="Recarregar">↻</button>
+        </div>
+      </div>
+      <div id="graph-container"></div>
+      <div id="legend" class="legend"></div>
+    </div>
+
+
+    <!-- ===== NOTÍCIAS (seção única, recolhível) ===== -->
+    <div class="brain-panel news-panel" id="news-panel">
+      <button type="button" class="cameras-toggle" id="news-toggle" aria-expanded="false" aria-controls="news-body">
+        <span>
+          <span class="brain-title">📰 NOTÍCIAS</span>
+          <span class="brain-sub" id="news-sub">manchetes do Brasil e do mundo — toque para abrir ou diga "últimas notícias"</span>
+        </span>
+        <span class="cameras-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="news-body" style="display:none">
+        <div class="news-head-row">
+          <span id="news-updated" class="brain-count">carregando…</span>
+          <button id="news-refresh-btn" class="icon-btn" title="Atualizar notícias">↻</button>
+        </div>
+        <div id="news-list" class="news-list"></div>
+        <div id="news-warning" class="news-warning" style="display:none"></div>
+      </div>
+    </div>
+
+    <div id="auto-toast" role="status"></div>
+
+    <!-- ===== GLOBO DE CÂMERAS (HUD, recolhido) ===== -->
+    <div class="brain-panel cameras-panel" id="cameras-panel">
+      <button type="button" class="cameras-toggle" id="cameras-toggle" aria-expanded="false" aria-controls="cameras-body">
+        <span>
+          <span class="brain-title">🌍 GLOBO DE CÂMERAS</span>
+          <span class="brain-sub">gire o planeta, toque num ponto luminoso ou diga "câmera de Londres"</span>
+        </span>
+        <span class="cameras-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="cameras-body" style="display:none">
+        <div class="globe-stage" id="globe-stage">
+          <canvas id="worldcam-globe" aria-label="Globo interativo com pontos de câmeras pelo mundo"></canvas>
+          <div class="globe-hud globe-hud-top"><span class="globe-dot-live"></span><span id="globe-status">CÂMERAS CONECTADAS</span></div>
+          <div class="globe-hud globe-hud-bottom" id="globe-place">Arraste para girar · toque numa cidade para abrir a câmera</div>
+          <div class="globe-controls" aria-label="Controles do globo">
+            <button type="button" id="globe-zoom-out" title="Afastar o globo" aria-label="Afastar o globo">−</button>
+            <button type="button" id="globe-zoom-in" title="Aproximar o globo" aria-label="Aproximar o globo">+</button>
+            <button type="button" id="globe-fullscreen" title="Globo em tela cheia" aria-label="Globo em tela cheia">⛶</button>
+          </div>
+        </div>
+        <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada a cada 30 segundos.</div>
+        <div class="worldcam-search-row">
+          <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país" maxlength="60" aria-label="Buscar cidade ou país">
+        </div>
+        <div id="worldcam-list" class="worldcam-list"></div>
+        <div id="worldcam-viewer" class="worldcam-viewer" style="display:none">
+          <div class="worldcam-viewer-head">
+            <span id="worldcam-viewer-title"></span>
+            <button type="button" id="worldcam-viewer-close" class="icon-btn" title="Fechar câmera">✕</button>
+          </div>
+          <div class="camera-imgwrap worldcam-imgwrap">
+            <img id="worldcam-viewer-img" alt="Imagem da câmera selecionada">
+            <span class="camera-unavailable" id="worldcam-viewer-unavailable" style="display:none">Imagem indisponível agora</span>
+          </div>
+          <div id="worldcam-viewer-meta" class="camera-meta"></div>
+          <div id="worldcam-viewer-switch" class="worldcam-switch" aria-label="Câmeras desta cidade"></div>
+        </div>
+        <div class="cameras-links">
+          <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Site oficial CET-SP (capital)</a>
+          <a class="btn traffic-open" href="https://dersp.der.sp.gov.br/WebSite/Servicos/ServicosOnline/CondicaoRodovias.aspx" target="_blank" rel="noopener">Site oficial DER-SP (rodovias)</a>
+        </div>
+        <div class="traffic-note">São Paulo no globo usa as câmeras públicas da CET-SP (toque no ponto ou no chip "São Paulo" e troque pelos números). Rodovias estaduais ficam no DER-SP.</div>
+      </div>
     </div>
 
     <!-- ===== ROTINAS ===== -->
@@ -164,133 +281,15 @@
       <div id="reminders-list" class="reminders-list"></div>
     </div>
 
-    <!-- ===== BRIEFING EM PARTES ===== -->
-    <div class="brain-panel briefing-panel" id="briefing-panel" style="display:none">
+    <!-- ===== TIMERS / CRONÔMETRO ===== -->
+    <div class="brain-panel timers-panel" id="timers-panel" style="display:none">
       <div class="brain-top">
         <div>
-          <div class="brain-title">☀️ BRIEFING</div>
-          <div class="brain-sub">falado por partes, com os cartões acompanhando — ela fala sozinha ao abrir; diga "bom dia", "boa tarde" ou "resumo do dia"</div>
-        </div>
-        <div class="brain-right">
-          <span id="briefing-status" class="brain-count"></span>
-          <button id="briefing-close-btn" class="icon-btn" title="Fechar briefing">✕</button>
+          <div class="brain-title">⏱️ TIMER</div>
+          <div class="brain-sub">diga "timer de 10 minutos" ou "inicia o cronômetro"</div>
         </div>
       </div>
-      <div id="briefing-cards" class="briefing-cards"></div>
-    </div>
-
-    <!-- ===== SECOND BRAIN ===== -->
-    <div class="brain-panel">
-      <div class="brain-top">
-        <div>
-          <div class="brain-title">🧠 SECOND BRAIN</div>
-          <div class="brain-sub">o contexto vivo que molda cada resposta do Jarvis</div>
-        </div>
-        <div class="brain-right">
-          <span id="brain-count" class="brain-count">0 notas · 0 áreas</span>
-          <span id="cloud-status" class="cloud-status" style="font-size:12px;color:#8a90a6">☁️ …</span>
-          <button id="add-note-btn" class="icon-btn" title="Nova nota">+</button>
-          <button id="reload-graph-btn" class="icon-btn" title="Recarregar">↻</button>
-        </div>
-      </div>
-      <div id="graph-container"></div>
-      <div id="legend" class="legend"></div>
-    </div>
-
-
-    <!-- ===== AGENTES ===== -->
-    <div class="brain-panel agents-panel" id="agents-panel">
-      <div class="brain-top">
-        <div>
-          <div class="brain-title">🛰️ AGENTES</div>
-          <div class="brain-sub">orquestração de tarefas — diga "adiciona tarefa" ou "minhas tarefas"</div>
-        </div>
-        <div class="brain-right">
-          <span id="agents-count" class="brain-count"></span>
-        </div>
-      </div>
-      <div id="agents-network"></div>
-      <div class="agent-add-row">
-        <input id="agent-task-input" type="text" placeholder="Nova tarefa" maxlength="120">
-        <select id="agent-task-agent" title="Agente responsável"></select>
-        <button id="agent-task-add-btn">Adicionar</button>
-      </div>
-      <div id="agents-board" class="agents-board"></div>
-      <div class="thoughts-head">
-        <div>
-          <div class="brain-title">🧠 PENSAMENTOS</div>
-          <div class="brain-sub">ela revisa o seu momento sozinha e decide o que fazer — pergunte "o que você está pensando"</div>
-        </div>
-        <span id="brain-status" class="brain-count"></span>
-      </div>
-      <div id="brain-thoughts" class="thoughts-list"></div>
-    </div>
-
-    <!-- ===== NOTÍCIAS ===== -->
-    <div class="brain-panel news-panel" id="news-panel">
-      <div class="brain-top">
-        <div>
-          <div class="brain-title">📰 NOTÍCIAS</div>
-          <div class="brain-sub">manchetes do Brasil e do mundo, atualizadas a cada 10 minutos — diga "últimas notícias"</div>
-        </div>
-        <div class="brain-right">
-          <span id="news-updated" class="brain-count">carregando…</span>
-          <button id="news-refresh-btn" class="icon-btn" title="Atualizar notícias">↻</button>
-        </div>
-      </div>
-      <div id="news-list" class="news-list"></div>
-      <div id="news-warning" class="news-warning" style="display:none"></div>
-    </div>
-
-    <div id="auto-toast" role="status"></div>
-
-    <!-- ===== GLOBO DE CÂMERAS (HUD, recolhido) ===== -->
-    <div class="brain-panel cameras-panel" id="cameras-panel">
-      <button type="button" class="cameras-toggle" id="cameras-toggle" aria-expanded="false" aria-controls="cameras-body">
-        <span>
-          <span class="brain-title">🌍 GLOBO DE CÂMERAS</span>
-          <span class="brain-sub">gire o planeta, toque num ponto luminoso ou diga "câmera de Londres"</span>
-        </span>
-        <span class="cameras-chevron" aria-hidden="true">▾</span>
-      </button>
-      <div id="cameras-body" style="display:none">
-        <div class="globe-stage" id="globe-stage">
-          <canvas id="worldcam-globe" aria-label="Globo interativo com pontos de câmeras pelo mundo"></canvas>
-          <div class="globe-hud globe-hud-top"><span class="globe-dot-live"></span><span id="globe-status">CÂMERAS CONECTADAS</span></div>
-          <div class="globe-hud globe-hud-bottom" id="globe-place">Arraste para girar · toque numa cidade para abrir a câmera</div>
-          <div class="globe-controls" aria-label="Controles do globo">
-            <button type="button" id="globe-zoom-out" title="Afastar o globo" aria-label="Afastar o globo">−</button>
-            <button type="button" id="globe-zoom-in" title="Aproximar o globo" aria-label="Aproximar o globo">+</button>
-            <button type="button" id="globe-fullscreen" title="Globo em tela cheia" aria-label="Globo em tela cheia">⛶</button>
-          </div>
-        </div>
-        <div id="worldcam-map-note" class="globe-note">Planeta: dados de costa Natural Earth. Câmeras públicas oficiais, imagem atualizada a cada 30 segundos.</div>
-        <div class="worldcam-search-row">
-          <input id="worldcam-search" type="text" placeholder="Buscar cidade ou país" maxlength="60" aria-label="Buscar cidade ou país">
-        </div>
-        <div id="worldcam-list" class="worldcam-list"></div>
-        <div id="worldcam-viewer" class="worldcam-viewer" style="display:none">
-          <div class="worldcam-viewer-head">
-            <span id="worldcam-viewer-title"></span>
-            <button type="button" id="worldcam-viewer-close" class="icon-btn" title="Fechar câmera">✕</button>
-          </div>
-          <div class="camera-imgwrap worldcam-imgwrap">
-            <img id="worldcam-viewer-img" alt="Imagem da câmera selecionada">
-            <span class="camera-unavailable" id="worldcam-viewer-unavailable" style="display:none">Imagem indisponível agora</span>
-          </div>
-          <div id="worldcam-viewer-meta" class="camera-meta"></div>
-          <div id="worldcam-viewer-switch" class="worldcam-switch" aria-label="Câmeras desta cidade"></div>
-        </div>
-        <details class="cet-details" id="cet-details">
-          <summary>📷 Câmeras de São Paulo · CET-SP</summary>
-          <div id="cameras-grid" class="cameras-grid"></div>
-          <div class="cameras-links">
-            <a class="btn traffic-open" href="https://cameras.cetsp.com.br/" target="_blank" rel="noopener">Câmeras CET-SP (capital)</a>
-            <a class="btn traffic-open" href="https://dersp.der.sp.gov.br/WebSite/Servicos/ServicosOnline/CondicaoRodovias.aspx" target="_blank" rel="noopener">Câmeras DER-SP (rodovias)</a>
-          </div>
-          <div class="traffic-note">Imagens públicas da CET-SP, atualizadas a cada 30 segundos enquanto esta área estiver aberta. Toque numa câmera para ampliar. Rodovias estaduais ficam no DER-SP. Em acidentes graves, a CET pode retirar imagens do ar temporariamente.</div>
-        </details>
-      </div>
+      <div id="timers-list" class="timers-list"></div>
     </div>
 
     <!-- ===== HISTÓRICO DA CONVERSA (só neste aparelho) ===== -->
@@ -352,23 +351,6 @@
         <div class="traffic-load">Carregando mapa ao vivo…</div>
       </div>
       <div class="traffic-note">O mapa mostra o trânsito real, ao vivo. O tempo de trajeto casa → trabalho, quando cadastrado, é uma estimativa de fluxo livre (sem trânsito) — confira a condição real no mapa.</div>
-    </div>
-  </div>
-
-  <!-- ===== CÂMERA AMPLIADA ===== -->
-  <div id="camera-modal" role="dialog" aria-modal="true" aria-label="Câmera de trânsito ampliada">
-    <div class="traffic-modal-box camera-modal-box">
-      <div class="traffic-modal-head">
-        <div>
-          <div class="brain-title" id="camera-modal-title">📷 CÂMERA</div>
-          <div class="brain-sub" id="camera-modal-sub">imagem pública da CET-SP</div>
-        </div>
-        <div class="brain-right">
-          <button id="camera-close-btn" class="icon-btn" title="Fechar câmera" aria-label="Fechar câmera">✕</button>
-        </div>
-      </div>
-      <div class="camera-modal-imgwrap"><img id="camera-modal-img" alt=""></div>
-      <div class="traffic-note" id="camera-modal-note"></div>
     </div>
   </div>
 
@@ -488,14 +470,23 @@
       </div>
       <label>Como o Jarvis te chama</label>
       <input id="settings-address-input" type="text" maxlength="20" placeholder="senhor">
-      <label>Conta Google — Gmail e Agenda (opcional)</label>
-      <input id="google-client-id-input" type="text" placeholder="Client ID do OAuth do Google" autocomplete="off">
-      <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
-        <button id="google-connect-btn" class="btn">Conectar Google</button>
-        <button id="google-disconnect-btn" class="btn">Desconectar</button>
+      <label>Conta Google — nuvem, Gmail e Agenda (um login só)</label>
+      <div id="cloud-account-status" style="font-size:.72rem;color:var(--dim);line-height:1.55">Verificando a conta…</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <button id="cloud-login-btn" class="btn primary" type="button">Entrar com Google</button>
+        <button id="cloud-logout-btn" class="btn" type="button" style="display:none">Sair da conta</button>
         <span id="google-status" class="key-status no">NÃO CONECTADO</span>
       </div>
-      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Lê Gmail, Agenda, Drive, Tarefas e Contatos — só os e-mails não lidos, os compromissos e tarefas de hoje e os arquivos recentes, para o resumo "Bom dia". Acesso só de leitura; o token fica só na memória e pode ser revogado quando quiser.</div>
+      <div id="cloud-auth-msg" style="font-size:.72rem;color:var(--dim);margin-top:6px"></div>
+      <div style="font-size:.7rem;color:var(--dim);margin-top:8px">Um toque conecta tudo: a nuvem dela (notas, tarefas e configurações sincronizadas) e a leitura do Gmail, Agenda, Drive, Tarefas e Contatos para o briefing — só e-mails não lidos, compromissos e tarefas de hoje e arquivos recentes. Ela nunca envia e-mail. O acesso ao Gmail dura cerca de 1 hora por vez; quando expirar, o chip no topo mostra "reconectar" e um toque renova. Sem login, ela usa só a cópia deste aparelho.</div>
+      <details class="reserve-details">
+        <summary>Caminho reserva (Client ID) — só se o login acima falhar</summary>
+        <input id="google-client-id-input" type="text" placeholder="Client ID do OAuth do Google" autocomplete="off" style="margin-top:8px">
+        <div style="display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+          <button id="google-connect-btn" class="btn">Conectar pelo Client ID</button>
+          <button id="google-disconnect-btn" class="btn">Desconectar</button>
+        </div>
+      </details>
       <label>Tela de desbloqueio</label>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:.78rem;color:var(--text);letter-spacing:0">
@@ -581,20 +572,27 @@
         <button id="carplay-copy-btn" class="btn" type="button">Copiar link</button>
         <span id="carplay-copy-status" style="font-size:.72rem;color:var(--dim)"></span>
       </div>
-      <label>Nuvem (conta Google)</label>
-      <div id="cloud-account-status" style="font-size:.72rem;color:var(--dim);line-height:1.55">Verificando a conta…</div>
+      <label>Backup e rascunhos</label>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-        <button id="cloud-login-btn" class="btn primary" type="button">Entrar com Google</button>
-        <button id="cloud-logout-btn" class="btn" type="button" style="display:none">Sair da nuvem</button>
         <button id="cloud-backup-btn" class="btn" type="button">Exportar backup (JSON)</button>
       </div>
-      <div id="cloud-auth-msg" style="font-size:.72rem;color:var(--dim);margin-top:6px"></div>
       <div id="cloud-backup-status" style="font-size:.72rem;color:var(--dim);margin-top:4px"></div>
       <div style="font-size:.7rem;color:var(--dim);margin-top:6px">O backup guarda notas, tarefas, lembretes e configurações (inclui os endereços). Guarde o arquivo em um lugar seguro. Chaves de API, token do Google e PINs nunca entram nele.</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
         <button id="cloud-draft-btn" class="btn" type="button">Ativar rascunhos no Gmail</button>
       </div>
       <div id="cloud-draft-status" style="font-size:.72rem;color:var(--dim);margin-top:4px">Rascunho por voz: diga "responde o e-mail do fulano dizendo…". Ela prepara e grava nos Rascunhos; quem envia é você.</div>
+      <label>Como a Jarvis funciona</label>
+      <details class="reserve-details">
+        <summary>Toque para entender, em linguagem simples</summary>
+        <div style="font-size:.72rem;color:var(--dim);line-height:1.65;margin-top:8px">
+          <p style="margin:0 0 6px"><b style="color:var(--text)">Cérebro:</b> quem pensa e escreve as respostas é o Gemini, a inteligência artificial do Google, usando a sua chave. Sem chave neste aparelho, ela ainda faz o básico local: briefing com dados reais, lembretes, timers, lista, rotinas e comandos.</p>
+          <p style="margin:0 0 6px"><b style="color:var(--text)">Memória (Second Brain):</b> as notas do grafo são o que ela sabe de você. Elas entram em cada resposta e ela só aprende coisa nova quando você pede ou confirma — nunca inventa fato sobre você, sua agenda ou seus e-mails.</p>
+          <p style="margin:0 0 6px"><b style="color:var(--text)">Nuvem:</b> com a conta Google conectada, notas, tarefas, lembretes e configurações sincronizam entre seus aparelhos. Chave do Gemini, PIN e token do Google nunca vão para a nuvem: ficam só neste aparelho.</p>
+          <p style="margin:0 0 6px"><b style="color:var(--text)">Voz:</b> ela ouve pela palavra de ativação (com o microfone permitido) e responde falando. O reconhecimento é o do navegador; o áudio não é gravado por ela.</p>
+          <p style="margin:0"><b style="color:var(--text)">O que ela nunca faz sozinha:</b> enviar e-mail ou mensagem (rascunho ela prepara, quem envia é você), pagar qualquer coisa, apagar dados ou alterar sua agenda.</p>
+        </div>
+      </details>
       <label>Saúde do sistema</label>
       <div id="health-status" style="font-size:.72rem;line-height:1.7">Verificando…</div>
       <div id="settings-cloud-status" style="font-size:.72rem;color:var(--dim);margin-top:14px">☁️ …</div>
@@ -624,7 +622,7 @@
     </div>
   </div>
 
-<script src="app.js?v=4.0"></script>
+<script src="app.js?v=4.1"></script>
 <script>
   // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
   if("serviceWorker" in navigator){

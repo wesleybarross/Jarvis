@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "4.0"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "4.1"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -93,6 +93,42 @@
     if(code === "auth/network-request-failed") return "Sem conexão. Tente de novo quando estiver online.";
     return "Não foi possível entrar" + (code ? " (" + code + ")" : "") + ".";
   }
+  // v4.1 — Um login Google só: o mesmo popup que abre a nuvem pede também
+  // a leitura de Gmail/Agenda/Drive/Tarefas/Contatos, e o access token do
+  // credential alimenta as chamadas Google existentes (googleAccessToken,
+  // declarado mais abaixo; aqui só é tocado depois que o script carregou).
+  const GOOGLE_API_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/tasks.readonly",
+    "https://www.googleapis.com/auth/contacts.readonly"
+  ];
+  function gmailConnected(){
+    try{ return googleConnected(); }catch(e){ return false; }
+  }
+  function captureGoogleToken(result){
+    let token = "";
+    try{
+      token = (result && result.credential && result.credential.accessToken) || "";
+      if(!token && result && window.firebase && firebase.auth.GoogleAuthProvider.credentialFromResult){
+        const cred = firebase.auth.GoogleAuthProvider.credentialFromResult(result);
+        token = (cred && cred.accessToken) || "";
+      }
+    }catch(e){}
+    if(token){
+      googleAccessToken = token;
+      googleTokenExpiry = Date.now() + 55 * 60000; // token Google dura ~1h
+      liveGoogle = ""; googleData = null;
+    }
+    return !!token;
+  }
+  function refreshGoogleUI(){
+    try{ updateGoogleStatus(); }catch(e){}
+    try{ renderLiveCards(); }catch(e){}
+    updateCloudAccountUI();
+    setCloudStatus(cloudUser ? "ok" : "off");
+  }
   function updateCloudAccountUI(){
     const st = document.getElementById("cloud-account-status");
     const inBtn = document.getElementById("cloud-login-btn");
@@ -104,10 +140,17 @@
       return;
     }
     if(st){
-      if(cloudUser){ st.textContent = "Conectada como " + (cloudUser.email || "conta Google"); st.style.color = "#10b981"; }
-      else { st.textContent = authResolved ? "Não conectada. Sem login, a Jarvis usa só o cache deste aparelho." : "Verificando a conta…"; st.style.color = "#8a90a6"; }
+      if(cloudUser){
+        st.textContent = "Conectada como " + (cloudUser.email || "conta Google")
+          + (gmailConnected() ? " · nuvem, Gmail e Agenda ativos" : " · nuvem ativa; Gmail/Agenda aguardando reconexão (toque no botão abaixo)");
+        st.style.color = gmailConnected() ? "#10b981" : "#ffc857";
+      }
+      else { st.textContent = authResolved ? "Não conectada. Um toque em Entrar com Google liga nuvem, Gmail e Agenda. Sem login, ela usa só a cópia deste aparelho." : "Verificando a conta…"; st.style.color = "#8a90a6"; }
     }
-    if(inBtn) inBtn.style.display = cloudUser ? "none" : "";
+    if(inBtn){
+      inBtn.style.display = (cloudUser && gmailConnected()) ? "none" : "";
+      inBtn.textContent = cloudUser ? "Reconectar Google (Gmail e Agenda)" : "Entrar com Google";
+    }
     if(outBtn) outBtn.style.display = cloudUser ? "" : "none";
   }
   // Conta conectada depois da abertura: carrega tudo da nuvem agora. Se o app
@@ -142,20 +185,50 @@
     el.textContent = text;
     setTimeout(function(){ setCloudStatus("off"); }, 5000);
   }
-  function startCloudLogin(){
-    if(!authObj){ cloudAuthMessage("Login indisponível: o Firebase não carregou."); return; }
-    cloudAuthMessage("Abrindo o login do Google…");
-    authObj.signInWithPopup(new firebase.auth.GoogleAuthProvider())
-      .then(function(){ cloudAuthMessage(""); })
+  function startCloudLogin(opts){
+    opts = opts || {};
+    if(!authObj){ cloudAuthMessage("Login indisponível: o Firebase não carregou. Confira a internet e tente de novo."); return Promise.resolve(false); }
+    cloudAuthMessage("Abrindo o login do Google… escolha a sua conta e aceite as permissões de leitura do Gmail e da Agenda.");
+    const provider = new firebase.auth.GoogleAuthProvider();
+    GOOGLE_API_SCOPES.concat(opts.extraScopes || []).forEach(function(scope){
+      try{ provider.addScope(scope); }catch(e){}
+    });
+    // Já logado na nuvem: reautentica para renovar o token do Gmail/Agenda.
+    const current = authObj.currentUser || cloudUser;
+    const flow = (current && current.reauthenticateWithPopup)
+      ? current.reauthenticateWithPopup(provider)
+      : authObj.signInWithPopup(provider);
+    return flow.then(function(result){
+        const got = captureGoogleToken(result);
+        if(got){
+          cloudAuthMessage("Pronto: nuvem, Gmail e Agenda conectados.");
+          refreshGoogleUI();
+          try{ fetchGoogleBriefing().then(function(){ renderLiveCards(); }); }catch(e){}
+        } else {
+          // Escopos extras recusados/sem token: a nuvem continua de pé.
+          cloudAuthMessage("Nuvem conectada, mas o Google não liberou o Gmail/Agenda desta vez. Toque em Reconectar Google e aceite as permissões de leitura.");
+          refreshGoogleUI();
+        }
+        if(opts.onToken) opts.onToken(got);
+        return got;
+      })
       .catch(function(e){
-        cloudAuthMessage(friendlyAuthError(e));
-        flashCloudChip("☁️ login não concluído");
+        const code = (e && e.code) || "";
+        if(cloudUser && (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request")){
+          cloudAuthMessage("Reconexão cancelada. A nuvem segue conectada; o Gmail continua aguardando reconexão.");
+        } else {
+          cloudAuthMessage(friendlyAuthError(e) + (cloudUser ? " A nuvem segue conectada." : ""));
+        }
+        flashCloudChip(cloudUser ? "☁️ nuvem OK · Gmail reconectar" : "☁️ login não concluído");
+        if(opts.onToken) opts.onToken(false);
+        return false;
       });
   }
   function cloudLogout(){
     if(!authObj) return;
+    try{ googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = ""; googleData = null; }catch(e){}
     authObj.signOut()
-      .then(function(){ cloudAuthMessage("Sessão encerrada. A Jarvis usa só o cache deste aparelho."); })
+      .then(function(){ cloudAuthMessage("Sessão encerrada. A Jarvis usa só a cópia deste aparelho."); refreshGoogleUI(); })
       .catch(function(){ cloudAuthMessage("Não foi possível sair agora."); });
   }
   if(authObj){ try{ authObj.onAuthStateChanged(onCloudAuth); }catch(e){} }
@@ -237,7 +310,10 @@
     if(loginBtn) loginBtn.addEventListener("click", startCloudLogin);
     if(logoutBtn) logoutBtn.addEventListener("click", cloudLogout);
     if(backupBtn) backupBtn.addEventListener("click", exportBackup);
-    if(chip) chip.addEventListener("click", function(){ if(authObj && authResolved && !cloudUser) startCloudLogin(); });
+    if(chip) chip.addEventListener("click", function(){
+      if(!authObj || !authResolved) return;
+      if(!cloudUser || !gmailConnected()) startCloudLogin();
+    });
     updateCloudAccountUI();
   }
 
@@ -305,15 +381,25 @@
     if(s === "off" && authObj && !cloudUser){ s = "login"; }
     el.style.cursor = "";
     el.title = "";
-    if(s === "ok"){ el.textContent = "☁️ nuvem OK"; el.style.color = "#10b981"; try{ localStorage.setItem("jarvis_last_sync", String(Date.now())); }catch(e){} }
+    if(s === "ok"){
+      try{ localStorage.setItem("jarvis_last_sync", String(Date.now())); }catch(e){}
+      if(cloudUser && !gmailConnected()){
+        el.textContent = "☁️ nuvem OK · Gmail reconectar";
+        el.style.color = "#ffc857"; el.style.cursor = "pointer";
+        el.title = "Toque para reconectar o Gmail e a Agenda (o acesso dura cerca de 1 hora)";
+      } else {
+        el.textContent = cloudUser ? "☁️ nuvem + Gmail OK" : "☁️ nuvem OK";
+        el.style.color = "#10b981";
+      }
+    }
     else if(s === "off"){ el.textContent = "☁️ nuvem off"; el.style.color = "#ff5547"; }
     else if(s === "login"){
       if(!authResolved){ el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
       else {
-        el.textContent = "☁️ entrar na nuvem";
+        el.textContent = "☁️ entrar com Google";
         el.style.color = "#ffc857";
         el.style.cursor = "pointer";
-        el.title = "Entrar com o Google para sincronizar";
+        el.title = "Um toque conecta nuvem, Gmail e Agenda";
       }
     }
     else { el.textContent = "☁️ …"; el.style.color = "#8a90a6"; }
@@ -1791,22 +1877,11 @@
     return true;
   }
 
-  /* ===================== CÂMERAS DE TRÂNSITO (área própria) =====================
-     Imagens públicas das câmeras da CET-SP (capital), servidas em
-     cameras.cetsp.com.br/Cams/{id}/1.jpg — fonte oficial da Companhia de
-     Engenharia de Tráfego, sem chave. As câmeras das rodovias estaduais
-     são do DER-SP (link oficial na área). Área recolhida por padrão;
-     expandida, as imagens atualizam a cada 30 segundos enquanto estiver
-     visível. Imagem que falhar vira "indisponível" — nunca imagem velha
-     apresentada como ao vivo. */
-  const TRAFFIC_CAMERAS = [
-    { id: 200, name: "Av. Brig. Faria Lima x Rua Jerônimo da Veiga" },
-    { id: 31, name: "Av. Brig. Faria Lima x Av. Pres. Juscelino Kubitschek" },
-    { id: 220, name: "Av. Cidade Jardim x Av. Nove de Julho" },
-    { id: 224, name: "Av. Ibirapuera x Rua Ipê" },
-    { id: 222, name: "Rua Hélio Pellegrino x Rua Diogo Jácome" },
-    { id: 180, name: "Rua da Consolação x Rua Caio Prado" }
-  ];
+  /* ===================== GLOBO DE CÂMERAS (área única) =====================
+     v4.1: acabou a grade separada da CET — São Paulo vive no globo, com as
+     câmeras públicas da CET-SP nos chips numerados. Links oficiais CET-SP
+     e DER-SP ficam discretos dentro da área. Imagem que falhar vira
+     "indisponível" — nunca imagem velha apresentada como ao vivo. */
   /* Globo de câmeras (v3.4/v3.5): conjunto curado de câmeras públicas
      oficiais verificadas em 11/12/2026 (catálogos abertos, sem chave):
      CET-SP (São Paulo), TfL JamCams (Londres), NYC DOT (Nova York),
@@ -1819,6 +1894,7 @@
     { key:"sp-faria-lima-jk", name:"Av. Brig. Faria Lima x Av. Pres. Juscelino Kubitschek", city:"São Paulo", country:"Brasil", lat:-23.588, lon:-46.689, img:"https://cameras.cetsp.com.br/Cams/31/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil"] },
     { key:"sp-cidade-jardim", name:"Av. Cidade Jardim x Av. Nove de Julho", city:"São Paulo", country:"Brasil", lat:-23.574, lon:-46.678, img:"https://cameras.cetsp.com.br/Cams/220/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil"] },
     { key:"sp-ibirapuera", name:"Av. Ibirapuera x Rua Ipê", city:"São Paulo", country:"Brasil", lat:-23.588, lon:-46.660, img:"https://cameras.cetsp.com.br/Cams/224/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","ibirapuera"] },
+    { key:"sp-helio-pellegrino", name:"Rua Hélio Pellegrino x Rua Diogo Jácome", city:"São Paulo", country:"Brasil", lat:-23.601, lon:-46.676, img:"https://cameras.cetsp.com.br/Cams/222/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","helio pellegrino"] },
     { key:"sp-consolacao", name:"Rua da Consolação x Rua Caio Prado", city:"São Paulo", country:"Brasil", lat:-23.556, lon:-46.658, img:"https://cameras.cetsp.com.br/Cams/180/1.jpg", source:"CET-SP", aliases:["sao paulo","sp","brasil","consolacao"] },
     { key:"london-piccadilly", name:"Piccadilly Circus", city:"Londres", country:"Reino Unido", lat:51.5096, lon:-0.13484, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.07450.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra","reino unido","piccadilly"] },
     { key:"london-oxford", name:"Oxford St / Orchard St", city:"Londres", country:"Reino Unido", lat:51.514, lon:-0.15409, img:"https://s3-eu-west-1.amazonaws.com/jamcams.tfl.gov.uk/00001.08858.jpg", source:"TfL JamCams", aliases:["londres","london","inglaterra","oxford"] },
@@ -2282,7 +2358,7 @@
     if(fly) flyGlobeTo(cam.lat, cam.lon);
     const place = document.getElementById("globe-place");
     if(place) place.textContent = cam.city + " · " + cam.country + " · " + cam.source;
-    if(viewer) viewer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if(viewer && viewer.scrollIntoView) try{ viewer.scrollIntoView({ behavior: "smooth", block: "nearest" }); }catch(e){}
     return cam;
   }
   function closeWorldCamViewer(){
@@ -2307,60 +2383,13 @@
   }
   let camerasOpen = false;
   let camerasTimer = null;
-  let cameraModalId = null;
 
-  function cameraImgUrl(id){
-    return "https://images.weserv.nl/?url=" + encodeURIComponent("cameras.cetsp.com.br/Cams/" + id + "/1.jpg") + "&t=" + Date.now();
-  }
   function cameraTimeText(){
     return new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
   function refreshCameraImages(){
     if(!camerasOpen || document.hidden || lockVisible) return;
-    const cet = document.getElementById("cet-details");
-    if(cet && cet.open) TRAFFIC_CAMERAS.forEach(function(cam){
-      const img = document.getElementById("camera-img-" + cam.id);
-      if(img) img.src = cameraImgUrl(cam.id);
-    });
-    if(cameraModalId){
-      const big = document.getElementById("camera-modal-img");
-      if(big) big.src = cameraImgUrl(cameraModalId);
-    }
-    refreshWorldCamViewer();
-  }
-  function renderCameras(){
-    const grid = document.getElementById("cameras-grid");
-    if(!grid || grid.children.length) return;
-    grid.innerHTML = TRAFFIC_CAMERAS.map(function(cam){
-      return '<button type="button" class="camera-item" data-camera-id="' + cam.id + '" title="Ampliar câmera">'
-        + '<span class="camera-imgwrap"><img id="camera-img-' + cam.id + '" alt="Câmera de trânsito da CET-SP: ' + esc(cam.name) + '" loading="lazy">'
-        + '<span class="camera-unavailable" id="camera-unavailable-' + cam.id + '" style="display:none">Imagem indisponível agora</span></span>'
-        + '<span class="camera-name">' + esc(cam.name) + "</span>"
-        + '<span class="camera-meta" id="camera-meta-' + cam.id + '">CET-SP · carregando…</span>'
-        + "</button>";
-    }).join("");
-    TRAFFIC_CAMERAS.forEach(function(cam){
-      const img = document.getElementById("camera-img-" + cam.id);
-      const meta = document.getElementById("camera-meta-" + cam.id);
-      const un = document.getElementById("camera-unavailable-" + cam.id);
-      if(img){
-        img.addEventListener("load", function(){
-          if(un) un.style.display = "none";
-          img.style.visibility = "visible";
-          if(meta) meta.textContent = "CET-SP · imagem das " + cameraTimeText();
-        });
-        img.addEventListener("error", function(){
-          img.style.visibility = "hidden";
-          if(un) un.style.display = "flex";
-          if(meta) meta.textContent = "CET-SP · sem imagem às " + cameraTimeText();
-        });
-      }
-    });
-    grid.querySelectorAll("[data-camera-id]").forEach(function(el){
-      el.addEventListener("click", function(){
-        openCameraModal(parseInt(el.getAttribute("data-camera-id"), 10));
-      });
-    });
+    refreshWorldCamViewer(); // só a câmera aberta no globo, nada além
   }
   function setCamerasOpen(open){
     camerasOpen = !!open;
@@ -2374,7 +2403,6 @@
     if(camerasTimer){ clearInterval(camerasTimer); camerasTimer = null; }
     if(!camerasOpen) stopGlobe();
     if(camerasOpen){
-      renderCameras();
       renderWorldCamList((document.getElementById("worldcam-search") || {}).value || "");
       initGlobeUI();
       startGlobe();
@@ -2382,40 +2410,9 @@
       camerasTimer = setInterval(refreshCameraImages, 30000);
     }
   }
-  function openCameraModal(id){
-    const cam = TRAFFIC_CAMERAS.find(function(c){ return c.id === id; });
-    if(!cam) return;
-    cameraModalId = id;
-    const modal = document.getElementById("camera-modal");
-    const title = document.getElementById("camera-modal-title");
-    const img = document.getElementById("camera-modal-img");
-    const note = document.getElementById("camera-modal-note");
-    if(title) title.textContent = "📷 " + cam.name;
-    if(img){ img.alt = "Câmera de trânsito da CET-SP: " + cam.name; img.src = cameraImgUrl(id); }
-    if(note) note.textContent = "Imagem pública da CET-SP, atualizada a cada 30 segundos com esta janela aberta. Última busca às " + cameraTimeText() + ".";
-    if(modal) modal.style.display = "flex";
-    document.body.style.overflow = "hidden";
-  }
-  function closeCameraModal(){
-    cameraModalId = null;
-    const modal = document.getElementById("camera-modal");
-    if(modal) modal.style.display = "none";
-    if(!trafficModalOpen) document.body.style.overflow = "";
-  }
   function initCamerasUI(){
     const toggle = document.getElementById("cameras-toggle");
     if(toggle) toggle.addEventListener("click", function(){ setCamerasOpen(!camerasOpen); });
-    const closeBtn = document.getElementById("camera-close-btn");
-    if(closeBtn) closeBtn.addEventListener("click", closeCameraModal);
-    const modal = document.getElementById("camera-modal");
-    if(modal) modal.addEventListener("click", function(ev){
-      if(ev.target === modal) closeCameraModal();
-    });
-    document.addEventListener("keydown", function(ev){
-      if(ev.key === "Escape" && cameraModalId) closeCameraModal();
-    });
-    const cet = document.getElementById("cet-details");
-    if(cet) cet.addEventListener("toggle", function(){ if(cet.open) refreshCameraImages(); });
     const search = document.getElementById("worldcam-search");
     if(search) search.addEventListener("input", function(){ renderWorldCamList(search.value); });
     const viewerClose = document.getElementById("worldcam-viewer-close");
@@ -2444,22 +2441,11 @@
         if(cam && meta) meta.textContent = cam.source + " · imagem indisponível às " + cameraTimeText() + " — tento de novo em 30 segundos";
       });
     }
-    const big = document.getElementById("camera-modal-img");
-    if(big){
-      big.addEventListener("load", function(){
-        const note = document.getElementById("camera-modal-note");
-        if(note) note.textContent = "Imagem pública da CET-SP, atualizada a cada 30 segundos com esta janela aberta. Imagem das " + cameraTimeText() + ".";
-      });
-      big.addEventListener("error", function(){
-        const note = document.getElementById("camera-modal-note");
-        if(note) note.textContent = "Imagem indisponível agora na fonte da CET-SP. Tente de novo em instantes.";
-      });
-    }
   }
-  // Mapa mundial de câmeras: "mapa de câmeras" / "câmeras do mundo"
-  // abre a área; "câmera de <cidade>" abre direto aquela câmera.
-  // "Câmeras de trânsito" / "câmeras do Detran" continuam abrindo a
-  // mesma área (São Paulo/CET-SP fica nela). Sem inventar condição da via.
+  // Globo de câmeras: "mapa de câmeras" / "câmeras do mundo" abre a área;
+  // "câmera de <cidade>" abre direto aquela câmera; "câmeras de trânsito"
+  // / "câmeras do Detran" abre o globo já em São Paulo (CET-SP). Sem
+  // inventar condição da via.
   function handleCamerasCommand(text){
     const norm = normalize(text);
     if(norm.indexOf("camera") === -1 && norm.indexOf("detran") === -1) return false;
@@ -2480,6 +2466,11 @@
           + "Os lugares que tenho são: " + worldCamCitiesText() + ". "
           + "É só tocar num ponto do globo ou pedir, por exemplo, câmera de Londres.";
       }
+    } else if(norm.indexOf("transito") !== -1 || norm.indexOf("detran") !== -1){
+      const sp = WORLD_CAMERAS.find(function(c){ return c.city === "São Paulo"; });
+      if(sp) selectWorldCamera(sp.key, true);
+      msg = capAddress() + ", abri o globo já em São Paulo, nas câmeras da CET-SP. "
+        + "Troque pelos números abaixo da imagem ou peça outra cidade, por exemplo: câmera de Londres.";
     } else {
       msg = capAddress() + ", abri o globo de câmeras. São " + WORLD_CAMERAS.length
         + " câmeras públicas em " + worldCamCitiesText() + ". "
@@ -2556,9 +2547,27 @@
     });
     liveNews = "Notícias mais recentes do Brasil e do mundo, com resumo de cada uma: " + heads.join(" | ");
   }
+  let newsOpen = false;
+  function setNewsOpen(open){
+    newsOpen = !!open;
+    const body = document.getElementById("news-body");
+    const toggle = document.getElementById("news-toggle");
+    if(body) body.style.display = newsOpen ? "block" : "none";
+    if(toggle){
+      toggle.setAttribute("aria-expanded", newsOpen ? "true" : "false");
+      toggle.classList.toggle("open", newsOpen);
+    }
+    if(newsOpen) renderNews();
+  }
   function renderNews(){
     lastNewsRenderMin = Math.floor(Date.now() / 60000);
-    renderLiveCards();
+    const sub = document.getElementById("news-sub");
+    if(sub){
+      sub.textContent = newsItems.length
+        ? newsItems[0].title + (newsItems[0].source ? " · " + newsItems[0].source : "")
+        : "manchetes do Brasil e do mundo — toque para abrir ou diga \"últimas notícias\"";
+    }
+    if(!newsOpen) return; // lista só monta com a seção aberta (mais leve)
     const list = document.getElementById("news-list");
     const updated = document.getElementById("news-updated");
     const warning = document.getElementById("news-warning");
@@ -2647,6 +2656,8 @@
   function initNewsUI(){
     const btn = document.getElementById("news-refresh-btn");
     if(btn) btn.addEventListener("click", function(){ refreshNews(true); });
+    const toggle = document.getElementById("news-toggle");
+    if(toggle) toggle.addEventListener("click", function(){ setNewsOpen(!newsOpen); });
     renderNews();
   }
   // Comando de notícias por voz/texto, resolvido localmente (sem Gemini):
@@ -2662,6 +2673,7 @@
       || norm.indexOf("ultimas noticias") !== -1;
     if(!asks) return false;
     if(topicMatch) topic = topicMatch[1].trim();
+    setNewsOpen(true);
     scrollToPanel("news-panel");
     setBusy(true);
     setState("thinking");
@@ -2812,7 +2824,7 @@
     if(document.hidden || lockVisible || !appInitialized) return true;
     if(busy || awaitingCommand) return true; // falando, processando ou ouvindo
     // Modal aberto (configurações, nota, admin): não trocar atrás dele
-    const modals = ["settings-modal", "note-modal", "admin-modal", "traffic-modal", "camera-modal"];
+    const modals = ["settings-modal", "note-modal", "admin-modal", "traffic-modal"];
     for(let i = 0; i < modals.length; i++){
       const m = document.getElementById(modals[i]);
       if(m && m.style.display === "flex") return true;
@@ -2859,11 +2871,11 @@
     const first = nextSuggestion();
     if(first) showSuggestion(first);
     setInterval(function(){
-      if(suggestionRotationPaused()) return;
+      if(document.hidden || suggestionRotationPaused()) return;
       if(Date.now() - suggestionLastSwap < SUGGESTION_ROTATE_MS) return;
       const next = nextSuggestion();
       if(next) showSuggestion(next);
-    }, 1000);
+    }, SUGGESTION_ROTATE_MS);
   }
 
 
@@ -3090,8 +3102,8 @@
       cards.push(liveCard("agenda", "🗓️", "Agenda", "Toque para ver o dia", "", "Minha agenda de hoje"));
       cards.push(liveCard("emails", "✉️", "E-mails", "Toque para verificar", "", "Meus e-mails"));
     } else {
-      cards.push(liveCard("agenda", "🗓️", "Agenda", "Google não conectado", "conecte nas configurações", ""));
-      cards.push(liveCard("emails", "✉️", "E-mails", "Google não conectado", "conecte nas configurações", ""));
+      cards.push(liveCard("agenda", "🗓️", "Agenda", "Google não conectado", "toque para conectar", "Conectar Google"));
+      cards.push(liveCard("emails", "✉️", "E-mails", "Google não conectado", "toque para conectar", "Conectar Google"));
     }
     // Tarefas dos agentes
     const fila = tasksByStatus("fila"), exec = tasksByStatus("executando");
@@ -3107,14 +3119,7 @@
       nextRem ? reminderTimeText(nextRem.at) + " · " + nextRem.text : "Nenhum lembrete",
       nextRem ? "" : "diga \"me lembra de…\"",
       "Meus lembretes"));
-    // Notícias
-    if(typeof newsItems !== "undefined" && newsItems.length){
-      cards.push(liveCard("noticias", "📰", "Notícias", newsItems[0].title,
-        (newsItems[0].source || "") + (newsItems[0].at ? " · " + relativeTime(newsItems[0].at) : ""),
-        "Últimas notícias"));
-    } else {
-      cards.push(liveCard("noticias", "📰", "Notícias", "Carregando manchetes…", "", "Últimas notícias"));
-    }
+    // Notícias vivem só na seção Notícias (v4.1) — sem cartão duplicado aqui.
     wrap.innerHTML = cards.join("");
     wrap.querySelectorAll("[data-live-card]").forEach(function(card){
       card.addEventListener("click", function(){
@@ -4515,7 +4520,7 @@
     cloudLoadNotes();
     cloudLoadSettings();
     refreshWeather();
-    setInterval(refreshWeather, 600000);
+    setInterval(function(){ if(!document.hidden && !lockVisible) refreshWeather(); }, 600000);
     refreshNews(false); // depois, a vigia da autonomia atualiza a cada ~10 min
     initSuggestions();
     startAutonomy();
@@ -6364,9 +6369,9 @@
   function updateGoogleStatus(){
     const el = document.getElementById("google-status");
     if(!el) return;
-    if(googleConnected()){ el.textContent = "GOOGLE CONECTADO ✓"; el.className = "key-status yes"; }
-    else if(getGoogleClientId()){ el.textContent = "NÃO CONECTADO"; el.className = "key-status no"; }
-    else { el.textContent = "SEM CLIENT ID"; el.className = "key-status no"; }
+    if(googleConnected()){ el.textContent = "NUVEM + GMAIL ✓"; el.className = "key-status yes"; }
+    else if(cloudUser){ el.textContent = "GMAIL: RECONECTAR"; el.className = "key-status no"; }
+    else { el.textContent = "NÃO CONECTADO"; el.className = "key-status no"; }
   }
   function loadGis(cb){
     if(window.google && window.google.accounts && window.google.accounts.oauth2){ cb(); return; }
@@ -6383,9 +6388,9 @@
   function connectGoogle(){
     const clientId = getGoogleClientId();
     if(!clientId){
-      const el = document.getElementById("google-status");
-      if(el) el.textContent = "COLE O CLIENT ID PRIMEIRO";
-      speak("Ainda não tenho o Client ID do Google, " + CONFIG.address + ". Cole-o nas configurações, por favor.");
+      // Sem Client ID não trava mais: usa o login unificado da nuvem.
+      cloudAuthMessage("Usando o login principal do Google (nuvem + Gmail + Agenda)…");
+      startCloudLogin();
       return;
     }
     loadGis(function(){
@@ -6398,8 +6403,11 @@
               googleAccessToken = resp.access_token;
               googleTokenExpiry = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
               liveGoogle = ""; googleData = null;
+              cloudAuthMessage("Pronto: Gmail e Agenda conectados pelo caminho reserva.");
+            } else {
+              cloudAuthMessage("O Google não liberou o acesso desta vez. Tente o botão Entrar com Google, acima.");
             }
-            updateGoogleStatus();
+            refreshGoogleUI();
           }
         });
         googleTokenClient.requestAccessToken({ prompt: googleAccessToken ? "" : "consent" });
@@ -6413,14 +6421,19 @@
       }
     }catch(e){}
     googleAccessToken = null; googleTokenExpiry = 0; liveGoogle = ""; googleData = null;
-    updateGoogleStatus();
+    refreshGoogleUI();
   }
   function googleFetch(path){
     return fetch("https://www.googleapis.com" + path, { headers: { Authorization: "Bearer " + googleAccessToken } })
       .then(function(r){
-        // 403 = o token não tem o escopo (ex.: conectou antes de uma conexão nova
-        // ser adicionada). Derruba a sessão para o usuário reconectar.
-        if(r.status === 403){ googleAccessToken = null; googleTokenExpiry = 0; updateGoogleStatus(); throw new Error("google 403"); }
+        // 401/403 = token expirado ou sem o escopo. Derruba só o acesso ao
+        // Gmail/Agenda (a nuvem continua) e o chip pede reconexão num toque.
+        if(r.status === 401 || r.status === 403){
+          googleAccessToken = null; googleTokenExpiry = 0;
+          cloudAuthMessage("O acesso ao Gmail/Agenda expirou (dura cerca de 1 hora). Toque no chip no topo ou em Reconectar Google para renovar — a nuvem segue conectada.");
+          refreshGoogleUI();
+          throw new Error("google " + r.status);
+        }
         if(!r.ok) throw new Error("google " + r.status);
         return r.json();
       });
@@ -6862,10 +6875,10 @@
         id: "google", title: "Agenda e e-mails", icon: "📅",
         speech: googleConnected()
           ? "Não consegui ler sua agenda e seus e-mails agora, " + CONFIG.address + "."
-          : "Agenda e e-mails ficam de fora desta vez, " + CONFIG.address + ": o Google não está conectado nesta sessão.",
+          : "Agenda e e-mails ficam de fora desta vez, " + CONFIG.address + ": toque no chip no topo da tela, entrar com Google, e um toque conecta nuvem, Gmail e Agenda.",
         lines: [googleConnected()
           ? "Não consegui ler agenda e e-mails agora"
-          : "Google não conectado nesta sessão"]
+          : "Toque no chip no topo: entrar com Google"]
       });
     }
 
@@ -7499,7 +7512,30 @@
     const status = document.getElementById("cloud-draft-status");
     const say = function(t){ if(status) status.textContent = t; };
     const clientId = getGoogleClientId();
-    if(!clientId){ say("Cole o Client ID do Google primeiro."); return; }
+    if(!clientId){
+      say("Abrindo o login do Google para autorizar os rascunhos…");
+      startCloudLogin({
+        extraScopes: ["https://www.googleapis.com/auth/gmail.compose"],
+        onToken: function(got){
+          if(!got || !googleAccessToken){ say("Autorização não concluída. A nuvem segue como estava."); return; }
+          composeToken = googleAccessToken;
+          const pending = loadEmailDrafts().filter(function(d){ return d.raw && d.status === "preparado"; });
+          if(!pending.length){ say("Rascunhos ativados. Diga: responde o e-mail do fulano dizendo…"); return; }
+          say("Gravando " + pending.length + " rascunho(s) no Gmail…");
+          Promise.all(pending.map(function(d){
+            return createGmailDraft(d, composeToken).then(function(){ d.status = "no-gmail"; }).catch(function(){});
+          })).then(function(){
+            const all = loadEmailDrafts().map(function(d){
+              const p = pending.find(function(x){ return x.at === d.at; });
+              return p || d;
+            });
+            try{ localStorage.setItem(EMAIL_DRAFTS_KEY, JSON.stringify(all)); }catch(e){}
+            say("Pronto: rascunho(s) nos Rascunhos do Gmail para você revisar e enviar.");
+          });
+        }
+      });
+      return;
+    }
     say("Abrindo a autorização do Gmail…");
     loadGis(function(){
       try{
@@ -7628,6 +7664,14 @@
 
     // Trânsito e notícias também são locais (mapa ao vivo / manchetes da
     // fonte), mesmo sem chave do Gemini — nunca inventam condição/manchete.
+    if(/^(conectar|reconectar|entrar)( no| com o| com)? google$/.test(normCmd.trim())
+      || normCmd.indexOf("conecta meu gmail") !== -1 || normCmd.indexOf("conectar meu gmail") !== -1){
+      triageMode = false;
+      setBusy(true); setState("speaking");
+      speak(capAddress() + ", abrindo o login do Google: um toque conecta nuvem, Gmail e Agenda.");
+      startCloudLogin();
+      return;
+    }
     if(handleCamerasCommand(text)){ triageMode = false; return; }
     if(handleTrafficCommand(text)){ triageMode = false; return; }
     if(handleNewsCommand(text)){ triageMode = false; return; }

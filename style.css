@@ -755,17 +755,6 @@
   .cameras-toggle .brain-sub{display:block; margin-top:3px;}
   .cameras-chevron{color:var(--accent); font-size:1rem; transition:transform .25s ease; flex:none; margin-top:2px;}
   .cameras-toggle.open .cameras-chevron{transform:rotate(180deg);}
-  .cameras-grid{
-    display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-    gap:12px; margin-top:14px;
-  }
-  .camera-item{
-    text-align:left; background:rgba(8,16,28,.45); border:1px solid var(--panel-border);
-    border-radius:10px; padding:8px; cursor:pointer; color:var(--text);
-    font-family:var(--sans); display:flex; flex-direction:column; gap:6px;
-    transition:border-color .2s ease;
-  }
-  .camera-item:hover{border-color:var(--accent);}
   .camera-imgwrap{
     position:relative; display:block; aspect-ratio:16/10; border-radius:7px;
     overflow:hidden; background:rgba(8,16,28,.7);
@@ -775,27 +764,8 @@
     position:absolute; inset:0; align-items:center; justify-content:center;
     color:var(--dim); font-size:.78rem; text-align:center; padding:10px;
   }
-  .camera-name{font-size:.8rem; font-weight:600; line-height:1.35;}
   .camera-meta{font-size:.68rem; color:var(--dim); font-family:var(--mono); letter-spacing:.03em;}
   .cameras-links{display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;}
-  #camera-modal{
-    position:fixed; inset:0; background:rgba(2,5,10,.82); backdrop-filter:blur(3px);
-    display:none; align-items:center; justify-content:center; z-index:220; padding:14px;
-  }
-  .camera-modal-box{height:auto; max-height:94dvh;}
-  .camera-modal-imgwrap{
-    margin-top:12px; border:1px solid var(--panel-border); border-radius:10px;
-    overflow:hidden; background:rgba(8,16,28,.6);
-  }
-  .camera-modal-imgwrap img{width:100%; display:block;}
-  @media (max-width:640px){
-    .cameras-grid{grid-template-columns:1fr;}
-    #camera-modal{padding:8px;}
-  }
-  @media (prefers-reduced-motion: reduce){
-    .cameras-chevron{transition:none;}
-    .camera-item{transition:none;}
-  }
   /* Globo de câmeras (v3.5): planeta HUD girando, área organizada */
   .globe-stage{
     position:relative; height:min(74dvh,640px); min-height:470px; margin-top:16px; border:1px solid var(--panel-border);
@@ -839,14 +809,6 @@
   .worldcam-viewer-head{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:600; font-size:.9rem; margin-bottom:9px;}
   .worldcam-imgwrap{aspect-ratio:16/10; border-radius:10px;}
   .worldcam-viewer .camera-meta{margin-top:8px;}
-  .cet-details{margin-top:20px; border-top:1px solid var(--panel-border); padding-top:14px;}
-  .cet-details summary{
-    cursor:pointer; font-weight:700; letter-spacing:.04em; font-size:.95rem; color:var(--text);
-    list-style:none; display:flex; align-items:center; gap:8px;
-  }
-  .cet-details summary::-webkit-details-marker{display:none;}
-  .cet-details summary::after{content:"▾"; color:var(--accent); margin-left:auto; transition:transform .25s ease;}
-  .cet-details[open] summary::after{transform:rotate(180deg);}
   @media (max-width:640px){ .globe-stage{height:min(68dvh,560px); min-height:450px;} }
   .globe-controls{
     position:absolute; right:12px; top:50%; transform:translateY(-50%);
@@ -870,7 +832,7 @@
   .worldcam-viewer{scroll-margin-top:14px;}
   @media (prefers-reduced-motion: reduce){
     .globe-dot-live{animation:none;}
-    .worldcam-chip,.cet-details summary::after{transition:none;}
+    .worldcam-chip{transition:none;}
   }
 
   /* ============ v3.2: ROTINAS, MODO CARRO, TIMERS, LISTA, HISTÓRICO ============ */
@@ -958,3 +920,12 @@
   border-radius:999px;padding:7px 16px;font-size:.8rem;cursor:pointer}
 .orb.focus{animation:pulseIdle 5.5s ease-in-out infinite;filter:saturate(.75) brightness(.92)}
 body.focus-mode .live-cards, body.focus-mode .suggestion-row{opacity:.45}
+
+  /* v4.1: notícias recolhível + detalhes discretos nas configurações */
+  .news-head-row{display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px;}
+  .reserve-details{margin-top:10px;}
+  .reserve-details summary{cursor:pointer; font-size:.74rem; color:var(--dim); list-style:none; display:flex; align-items:center; gap:6px;}
+  .reserve-details summary::-webkit-details-marker{display:none;}
+  .reserve-details summary::after{content:"▾"; color:var(--accent); transition:transform .25s ease;}
+  .reserve-details[open] summary::after{transform:rotate(180deg);}
+  @media (prefers-reduced-motion: reduce){ .reserve-details summary::after{transition:none;} }
