@@ -916,3 +916,176 @@ body.focus-mode .live-cards, body.focus-mode .suggestion-row{opacity:.45}
   .reserve-details summary::after{content:"▾"; color:var(--accent); transition:transform .25s ease;}
   .reserve-details[open] summary::after{transform:rotate(180deg);}
   @media (prefers-reduced-motion: reduce){ .reserve-details summary::after{transition:none;} }
+
+/* ===== Visão (câmera e imagem) ===== */
+.vision-row{display:flex;gap:8px;justify-content:center;margin:8px 0 2px;flex-wrap:wrap}
+.vision-row button{cursor:pointer}
+.vision-panel{max-width:640px;margin:12px auto;padding:14px;border:1px solid rgba(120,200,255,.35);border-radius:14px;background:rgba(8,20,34,.72);text-align:center}
+.vision-head{display:flex;justify-content:space-between;align-items:center;letter-spacing:.14em;font-size:12px;opacity:.9;margin-bottom:10px}
+.vision-panel video,.vision-panel img{max-width:100%;max-height:52vh;border-radius:10px;display:block;margin:0 auto}
+.vision-status{margin:10px 0 4px;font-size:14px;line-height:1.45}
+.vision-actions{display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.vision-note{margin-top:10px;font-size:12px;opacity:.72;line-height:1.4}
+
+/* ================= v4.5 HUD — central de comando (visual das referências) ================= */
+:root{
+  --bg:#02060d; --bg2:#04101e;
+  --panel:linear-gradient(160deg, rgba(10,28,48,.72), rgba(4,14,26,.82));
+  --panel-border:rgba(34,211,238,.28);
+  --accent:#22d3ee; --accent2:#2dd4bf;
+  --text:#e8f4ff; --dim:#8aa6c2; --dim2:#4a6482;
+  --good:#34d399;
+}
+body{
+  background:
+    radial-gradient(900px 620px at 50% 18%, rgba(14,80,140,.38), transparent 62%),
+    radial-gradient(700px 500px at 85% 90%, rgba(13,90,110,.20), transparent 60%),
+    linear-gradient(rgba(56,150,220,.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56,150,220,.045) 1px, transparent 1px),
+    radial-gradient(2px 2px at 12% 22%, rgba(103,232,249,.8), transparent 60%),
+    radial-gradient(1.5px 1.5px at 78% 14%, rgba(103,232,249,.7), transparent 60%),
+    radial-gradient(1.5px 1.5px at 64% 68%, rgba(103,232,249,.55), transparent 60%),
+    radial-gradient(2px 2px at 28% 82%, rgba(103,232,249,.6), transparent 60%),
+    radial-gradient(1.5px 1.5px at 92% 46%, rgba(103,232,249,.6), transparent 60%),
+    var(--bg);
+  background-size:auto,auto,90px 90px,90px 90px,auto,auto,auto,auto,auto,auto;
+  background-attachment:fixed;
+}
+#app{padding:16px 18px 60px;}
+.topbar{max-width:1440px; border-bottom:1px solid rgba(34,211,238,.14); padding-bottom:12px;}
+.brand{letter-spacing:.42em; font-size:1.05rem;}
+.brand-sub{font-family:var(--mono); font-size:.62rem; letter-spacing:.3em; color:var(--accent); font-weight:400;}
+.hud-online{font-family:var(--mono); font-size:.64rem; letter-spacing:.26em; color:var(--good); display:flex; align-items:center; gap:8px; margin-left:auto;}
+.hud-online-dot{width:7px;height:7px;border-radius:50%;background:var(--good);box-shadow:0 0 10px var(--good);animation:liveDot 1.8s ease-in-out infinite;}
+.hud-clock{color:var(--dim); letter-spacing:.18em;}
+.key-row{flex-basis:100%; order:9;}
+.key-row input,.text-input-row input,.agent-add-row input,.agent-add-row select,.worldcam-search-row input{
+  background:rgba(4,16,30,.78); border:1px solid rgba(34,211,238,.24); border-radius:10px; color:var(--text);
+}
+.key-row input:focus,.text-input-row input:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(34,211,238,.14);}
+
+/* central de comando */
+.command-grid{max-width:1440px; margin:18px auto 0; display:grid; gap:18px;
+  grid-template-columns:300px minmax(0,1fr) 300px; align-items:start;}
+.command-grid .live-cards{display:flex; flex-direction:column; gap:12px; margin:0; max-width:none;}
+.core-wrap{max-width:none; margin:0; padding:8px 6px 4px;}
+.hud-panel,.live-card,.brain-panel{
+  position:relative; background:var(--panel); border:1px solid var(--panel-border);
+  border-radius:14px; box-shadow:0 0 24px rgba(34,211,238,.07), inset 0 1px 0 rgba(160,230,255,.06);
+  backdrop-filter:blur(8px);
+}
+.hud-panel::before,.live-card::before,.brain-panel::before,
+.hud-panel::after,.live-card::after,.brain-panel::after{
+  content:''; position:absolute; width:14px; height:14px; pointer-events:none; opacity:.85;
+}
+.hud-panel::before,.live-card::before,.brain-panel::before{top:-1px;left:-1px;border-top:2px solid var(--accent);border-left:2px solid var(--accent);border-top-left-radius:14px;}
+.hud-panel::after,.live-card::after,.brain-panel::after{bottom:-1px;right:-1px;border-bottom:2px solid var(--accent);border-right:2px solid var(--accent);border-bottom-right-radius:14px;}
+.live-card{text-align:left; padding:13px 15px; color:var(--text); cursor:pointer; width:100%;
+  display:flex; flex-direction:column; gap:3px; font-family:var(--sans); transition:border-color .2s, box-shadow .2s, transform .2s;}
+.live-card:hover{border-color:rgba(34,211,238,.65); box-shadow:0 0 26px rgba(34,211,238,.16); transform:translateY(-1px);}
+.live-card-head{font-family:var(--mono); font-size:.62rem; letter-spacing:.26em; text-transform:uppercase; color:var(--accent);
+  border-bottom:1px solid rgba(34,211,238,.14); padding-bottom:7px; margin-bottom:5px;}
+.live-card-main{font-size:.94rem; font-weight:600; line-height:1.35;}
+.live-card-sub{font-size:.76rem; color:var(--dim);}
+.brain-panel{max-width:1440px; margin-top:18px;}
+.brain-title{font-family:var(--mono); font-size:.82rem; letter-spacing:.24em; color:var(--text);}
+.brain-sub{color:var(--dim);}
+.brain-count{color:var(--accent);}
+
+/* orbe de filamentos */
+#orb-btn{padding:26px;}
+.orb{width:230px;height:230px;background:radial-gradient(circle, rgba(14,90,150,.30), rgba(4,20,38,.05) 62%, transparent 72%);
+  box-shadow:0 0 70px rgba(34,211,238,.22); border-radius:50%;}
+.orb::before,.orb::after{display:none;}
+.orb-rings{width:100%;height:100%;overflow:visible;}
+.orb-rings ellipse{fill:none;stroke:rgba(103,232,249,.75);stroke-width:.8;}
+.orb-rings .orb-spin{transform-origin:100px 100px;animation:orbSpin 26s linear infinite;}
+.orb-rings .orb-spin-rev{transform-origin:100px 100px;animation:orbSpinRev 38s linear infinite;}
+.orb-node{fill:#a5f3fc;filter:drop-shadow(0 0 5px #22d3ee);}
+@keyframes orbSpin{to{transform:rotate(360deg);}}
+@keyframes orbSpinRev{to{transform:rotate(-360deg);}}
+.orb.listening{box-shadow:0 0 95px rgba(34,211,238,.55);}
+.orb.listening .orb-rings ellipse{stroke:rgba(165,243,252,.95);}
+.orb.thinking .orb-rings .orb-spin{animation-duration:7s;}
+.orb.speaking{box-shadow:0 0 85px rgba(45,212,191,.5);}
+.orb.voice-active{transform:scale(calc(1 + var(--orb-level,0)*.10));}
+.assist-name{letter-spacing:.5em; padding-left:.5em; font-size:1.25rem; margin-top:6px;}
+.status-line{font-size:.72rem; letter-spacing:.55em; padding-left:.55em; color:var(--accent); margin-top:10px; text-align:center;}
+.status-ticks{width:min(340px,80%);height:9px;margin-top:8px;opacity:.55;
+  background:repeating-linear-gradient(90deg, rgba(103,232,249,.8) 0 1px, transparent 1px 14px);
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent);
+          mask-image:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent);}
+.live-indicator{margin-top:12px; background:rgba(4,16,30,.7); border:1px solid rgba(34,211,238,.25); color:var(--dim);
+  border-radius:999px; padding:6px 14px; font-family:var(--mono); font-size:.64rem; letter-spacing:.18em; cursor:pointer;
+  display:flex; align-items:center; gap:8px;}
+/* conversa como log */
+.dialog{max-width:640px; text-align:left; min-height:56px; margin-top:20px; width:100%;}
+.dialog .said,.dialog .resp{font-size:.94rem; line-height:1.55; margin:0 0 8px; overflow-wrap:anywhere;}
+.dialog .said{color:var(--dim);}
+.dialog .said:not(:empty)::before{content:'VOCÊ ▸ '; font-family:var(--mono); font-size:.66rem; letter-spacing:.22em; color:var(--dim2);}
+.dialog .resp:not(:empty)::before{content:'JARVIS ▸ '; font-family:var(--mono); font-size:.66rem; letter-spacing:.22em; color:var(--accent);}
+.controls button,.car-row button,.vision-row button{
+  background:rgba(6,22,40,.78); border:1px solid rgba(34,211,238,.35); color:var(--text);
+  border-radius:12px; padding:11px 20px; font-size:.86rem; cursor:pointer; transition:all .2s;}
+.controls button:hover,.car-row button:hover,.vision-row button:hover{border-color:var(--accent); color:#cffafe; box-shadow:0 0 18px rgba(34,211,238,.25);}
+#mic-btn{border-radius:999px; border-color:rgba(103,232,249,.85); color:#ecfeff; font-weight:700;
+  box-shadow:0 0 26px rgba(34,211,238,.45), inset 0 0 14px rgba(34,211,238,.22); padding:13px 30px;}
+#mic-btn.armed{background:rgba(8,80,110,.85); box-shadow:0 0 40px rgba(34,211,238,.8);}
+.car-row,.vision-row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:12px;}
+.text-input-row{max-width:640px; margin-top:18px;}
+.text-input-row input{border-radius:14px; padding:13px 16px; font-size:.92rem;}
+.text-input-row button{width:48px; border-radius:12px; border:1px solid rgba(103,232,249,.7);
+  background:rgba(8,60,90,.85); color:#cffafe; font-size:1rem; cursor:pointer; box-shadow:0 0 16px rgba(34,211,238,.3);}
+#suggestion-chip{background:rgba(6,22,40,.78); border-color:rgba(34,211,238,.3);}
+
+/* telemetria */
+.telemetry{padding:15px 16px 17px;}
+.hud-panel-head{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-family:var(--mono);font-size:.62rem;letter-spacing:.26em;color:var(--accent);
+  border-bottom:1px solid rgba(34,211,238,.14);padding-bottom:9px;}
+.hud-badge{border:1px solid rgba(52,211,153,.55);color:var(--good);border-radius:999px;padding:2px 9px;letter-spacing:.18em;font-size:.56rem;}
+.telemetry-state{font-family:var(--mono);letter-spacing:.34em;font-size:.8rem;color:var(--text);margin:14px 0 10px;text-align:center;}
+.eq{display:flex;align-items:flex-end;gap:3px;height:38px;justify-content:center;margin-bottom:14px;}
+.eq span{width:5px;border-radius:2px;background:linear-gradient(180deg,#38bdf8,#2563eb);height:18%;opacity:.45;transition:height .18s ease,opacity .18s;}
+.eq.active span{opacity:1;animation:eqBounce .7s ease-in-out infinite alternate;}
+.eq span:nth-child(3n){animation-delay:.12s}.eq span:nth-child(4n){animation-delay:.24s}.eq span:nth-child(5n){animation-delay:.36s}
+@keyframes eqBounce{from{height:14%}to{height:96%}}
+.telemetry-rows{display:flex;flex-direction:column;}
+.telemetry-rows>div{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(34,211,238,.09);font-size:.8rem;}
+.telemetry-rows span{color:var(--dim);}
+.telemetry-rows b{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;color:var(--accent);text-align:right;font-weight:600;}
+.telemetry-note{font-size:.72rem;color:var(--dim2);line-height:1.55;margin-top:12px;}
+
+/* boot / desbloqueio / modais no mesmo clima */
+#boot-screen,#activation-screen{background:radial-gradient(800px 560px at 50% 42%, rgba(14,80,140,.35), transparent 62%),var(--bg);}
+.boot-name,.act-name{background:linear-gradient(90deg,#e0f7ff,var(--accent));-webkit-background-clip:text;background-clip:text;color:transparent;}
+.modal-box{background:linear-gradient(165deg,#071a2e,#030d18);border:1px solid rgba(34,211,238,.35);border-radius:16px;
+  box-shadow:0 0 44px rgba(34,211,238,.18);color:var(--text);}
+.icon-btn{border-color:rgba(34,211,238,.3);color:var(--dim);border-radius:9px;background:rgba(6,22,40,.7);}
+.icon-btn:hover{color:var(--accent);border-color:var(--accent);}
+#site-footer{max-width:1440px;margin:26px auto 0;text-align:center;font-family:var(--mono);font-size:.64rem;letter-spacing:.22em;color:var(--dim2);}
+
+/* celular: orbe primeiro, painéis empilhados */
+@media (max-width:1020px){
+  .command-grid{grid-template-columns:1fr;}
+  .core-wrap{order:-1;}
+  .command-grid .live-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));}
+  .telemetry{order:2;}
+  .orb{width:200px;height:200px;}
+  #orb-btn{padding:20px;}
+  .brand-sub{display:none;}
+  .hud-online{letter-spacing:.16em;}
+}
+@media (max-width:480px){
+  #app{padding:12px 12px 48px;}
+  .command-grid .live-cards{grid-template-columns:1fr 1fr;}
+  .live-card{padding:11px 12px;}
+  .controls{gap:8px;}
+  .controls button{padding:11px 14px;}
+  .status-line{letter-spacing:.34em;padding-left:.34em;font-size:.66rem;}
+}
+@media (prefers-reduced-motion: reduce){
+  .orb-rings .orb-spin,.orb-rings .orb-spin-rev,.eq.active span,.hud-online-dot{animation:none;}
+  .orb.voice-active{transform:none;}
+}
+body.focus-mode .telemetry{opacity:.45;}

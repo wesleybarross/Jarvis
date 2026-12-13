@@ -7,12 +7,12 @@
 <link rel="icon" href="favicon.png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#05070d">
+<meta name="theme-color" content="#02060d">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=31">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v4.1 · REBUILD</div>
+    <div class="boot-version">v4.5 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -56,7 +56,8 @@
   <!-- ===== APP ===== -->
   <div id="app">
     <div class="topbar">
-      <div class="brand">JARVIS</div>
+      <div class="brand">JARVIS <span class="brand-sub">· ASSISTENTE DE IA</span></div>
+      <div class="hud-online"><span class="hud-online-dot"></span>SISTEMA ONLINE <span id="hud-clock" class="hud-clock">--:--:--</span></div>
       <button id="admin-btn" class="icon-btn" title="Área do administrador">🔒</button>
       <button id="lock-now-btn" class="icon-btn" title="Bloquear tela"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></button>
       <button id="settings-btn" class="icon-btn" title="Configurações" style="display:none">⚙️</button>
@@ -67,12 +68,20 @@
       </div>
     </div>
 
+    <div class="command-grid">
+    <div id="live-cards" class="live-cards" aria-label="Resumo ao vivo"></div>
     <div class="core-wrap">
       <button id="orb-btn" title="Clique para falar">
-        <div id="orb" class="orb idle"></div>
+        <div id="orb" class="orb idle"><svg class="orb-rings" viewBox="0 0 200 200" aria-hidden="true">
+          <defs><radialGradient id="orb-core" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="rgba(56,189,248,.55)"/><stop offset="55%" stop-color="rgba(34,211,238,.14)"/><stop offset="100%" stop-color="rgba(34,211,238,0)"/></radialGradient></defs>
+          <circle cx="100" cy="100" r="58" fill="url(#orb-core)"/>
+          <g class="orb-spin"><ellipse cx="100" cy="100" rx="92" ry="34" transform="rotate(-18 100 100)"/><ellipse cx="100" cy="100" rx="92" ry="34" transform="rotate(42 100 100)"/><ellipse cx="100" cy="100" rx="92" ry="34" transform="rotate(102 100 100)"/><circle class="orb-node" cx="192" cy="100" r="2.6"/><circle class="orb-node" cx="100" cy="8" r="2.2"/></g>
+          <g class="orb-spin-rev"><ellipse cx="100" cy="100" rx="78" ry="52" transform="rotate(24 100 100)"/><ellipse cx="100" cy="100" rx="78" ry="52" transform="rotate(-56 100 100)"/><ellipse cx="100" cy="100" rx="64" ry="64"/><circle class="orb-node" cx="178" cy="100" r="2.2"/><circle class="orb-node" cx="36" cy="100" r="1.8"/></g>
+        </svg></div>
       </button>
       <div class="assist-name">JARVIS</div>
-      <div id="status-line" class="status-line">AGUARDANDO "EI JARVIS"</div>
+      <div id="status-line" class="status-line">EM ESPERA</div>
+      <div class="status-ticks" aria-hidden="true"></div>
       <button type="button" id="live-listen-indicator" class="live-indicator paused" title="Escuta contínua">
         <span class="live-dot"></span><span class="live-text">Escuta contínua</span>
       </button>
@@ -92,6 +101,26 @@
         <button id="car-mode-btn" type="button" title="Tela cheia simplificada para dirigir">🚗 Modo carro</button>
       </div>
 
+      <div class="vision-row">
+        <button id="vision-look-btn" type="button" title="Abrir a câmera para ela ver">📷 Olhar</button>
+        <button id="vision-upload-btn" type="button" title="Enviar imagem ou print da tela">🖼️ Enviar imagem/print</button>
+        <input id="vision-file-input" type="file" accept="image/*" style="display:none">
+      </div>
+      <div id="vision-panel" class="vision-panel" style="display:none">
+        <div class="vision-head">
+          <span id="vision-title">VISÃO</span>
+          <button id="vision-close-btn" type="button" class="icon-btn" title="Fechar visão">✕</button>
+        </div>
+        <video id="vision-video" autoplay playsinline muted style="display:none"></video>
+        <img id="vision-preview" alt="Imagem enviada para análise" style="display:none">
+        <div id="vision-status" class="vision-status"></div>
+        <div class="vision-actions">
+          <button id="vision-capture-btn" type="button" style="display:none">Capturar e analisar</button>
+          <button id="vision-cancel-btn" type="button" style="display:none">Cancelar câmera</button>
+        </div>
+        <div class="vision-note">A imagem só é enviada quando você pede a análise. Não fica salva na nuvem nem na memória, a menos que você diga “lembra disso”.</div>
+      </div>
+
       <div class="focus-row"><button id="focus-chip" type="button" style="display:none"></button></div>
       <div class="suggestion-row">
         <button id="suggestion-chip" type="button" title="Toque para executar a sugestão">
@@ -101,14 +130,26 @@
       </div>
 
       <div class="text-input-row">
-        <input id="text-input" type="text" placeholder="ou digite e tecle Enter">
-        <button id="text-send-btn">Enviar</button>
+        <input id="text-input" type="text" placeholder="Escreva para a Jarvis…">
+        <button id="text-send-btn" title="Enviar" aria-label="Enviar">➤</button>
       </div>
     </div>
 
-    <!-- ===== CARTÕES VIVOS ===== -->
-    <div id="live-cards" class="live-cards" aria-label="Resumo ao vivo"></div>
 
+
+    <aside class="hud-panel telemetry" aria-label="Telemetria">
+      <div class="hud-panel-head"><span>NÚCLEO · SERVIÇOS</span><span class="hud-badge">AO VIVO</span></div>
+      <div class="telemetry-state" id="tel-state">EM ESPERA</div>
+      <div class="eq" id="hud-eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="telemetry-rows">
+        <div><span>Reconhecimento de voz</span><b id="tel-voice">—</b></div>
+        <div><span>Motor de IA</span><b id="tel-key">—</b></div>
+        <div><span>Nuvem</span><b id="tel-cloud">—</b></div>
+        <div><span>Google</span><b id="tel-google">—</b></div>
+      </div>
+      <div class="telemetry-note">Agenda e e-mails aparecem nos painéis quando a conta Google está conectada. Notícias, só quando você pede ou no briefing.</div>
+    </aside>
+    </div>
 
     <!-- ===== BRIEFING EM PARTES ===== -->
     <div class="brain-panel briefing-panel" id="briefing-panel" style="display:none">
@@ -607,7 +648,7 @@
     </div>
   </div>
 
-<script src="app.js?v=4.2"></script>
+<script src="app.js?v=4.5"></script>
 <script>
   // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
   if("serviceWorker" in navigator){

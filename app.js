@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "4.2"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "4.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -2923,6 +2923,7 @@
     list.push({ label: "O que você sabe sobre …", fill: "O que você sabe sobre " });
     list.push({ label: "Como você está funcionando", cmd: "Como você está funcionando" });
     list.push({ label: "Se melhora", cmd: "Se melhora" });
+    list.push({ label: "O que você está vendo", cmd: "O que você está vendo" });
     list.push({ label: "O que você melhorou", cmd: "O que você melhorou" });
     // Quadro de agentes: título real da primeira tarefa da fila
     const fila = tasksByStatus("fila");
@@ -4715,6 +4716,7 @@
     setInterval(function(){ if(!document.hidden && !lockVisible) refreshWeather(); }, 600000);
     refreshNews(false); // depois, a vigia da autonomia atualiza a cada ~10 min
     initSuggestions();
+    initVision(); // visão por câmera e imagem
     startAutonomy();
   }
 
@@ -5108,8 +5110,7 @@
   }
 
   /* ===================== TELA DE DESBLOQUEIO (HUD) ===================== */
-  // Trava visual estilo HUD ao abrir o Jarvis, inspirada nas telas de
-  // desbloqueio dos assistentes de ficção: 4 animações (Clássico, Iris,
+  // Trava visual estilo HUD ao abrir o Jarvis: 4 animações (Clássico, Iris,
   // Dossiê e Corredor com câmera), código PIN opcional e detecção de rosto.
   // É uma trava de tela — a página continua pública, então não substitui a
   // senha do aparelho. O PIN é guardado só como hash (SHA-256) neste
@@ -6900,7 +6901,7 @@
     return promptParts.join("\n\n");
   }
 
-  /* ===================== BRIEFING EM PARTES (formato do vídeo) =====================
+  /* ===================== BRIEFING EM PARTES =====================
      "Bom dia" / "Resumo do dia" falado por partes, em sequência, com um
      cartão visual acendendo na tela conforme cada parte é falada:
      abertura -> clima -> agenda -> e-mails -> contas -> trânsito ->
@@ -7831,6 +7832,292 @@
     if(ev.target && ev.target.id === "cloud-draft-btn") activateGmailDrafts();
   });
 
+
+  /* ===================== VISÃO (câmera e imagem) =====================
+     Ela enxerga só quando ele pede: captura um quadro da câmera ou usa
+     imagem/print enviado (upload ou colar). A imagem vai ao Gemini
+     naquele momento e fica só na memória da sessão (lastVisionImage);
+     nunca é salva na nuvem nem no Second Brain — só a descrição entra
+     na memória se ele disser "lembra disso". Sem reconhecimento de
+     identidade: pessoa na imagem é descrita genericamente. */
+  let lastVisionImage = null; // { mime, data (base64), desc }
+  let visionStream = null;
+  let visionQuestion = "";
+
+  function visionSay(msg){
+    document.getElementById("resp-line").textContent = msg;
+    setBusy(true); setState("speaking");
+    speak(msg);
+  }
+  function visionStatus(msg){
+    const el = document.getElementById("vision-status");
+    if(el) el.textContent = msg || "";
+  }
+  function showVisionPanel(title){
+    const panel = document.getElementById("vision-panel");
+    if(panel) panel.style.display = "";
+    const t = document.getElementById("vision-title");
+    if(t && title) t.textContent = title;
+  }
+  function stopVisionCamera(){
+    if(visionStream){
+      visionStream.getTracks().forEach(function(tr){ try{ tr.stop(); }catch(e){} });
+      visionStream = null;
+    }
+    const v = document.getElementById("vision-video");
+    if(v){ v.srcObject = null; v.style.display = "none"; }
+    const cap = document.getElementById("vision-capture-btn");
+    const can = document.getElementById("vision-cancel-btn");
+    if(cap) cap.style.display = "none";
+    if(can) can.style.display = "none";
+  }
+  function closeVisionPanel(){
+    stopVisionCamera();
+    const panel = document.getElementById("vision-panel");
+    if(panel) panel.style.display = "none";
+  }
+  function showVisionPreview(dataUrl){
+    const img = document.getElementById("vision-preview");
+    if(img){ img.src = dataUrl; img.style.display = ""; }
+  }
+
+  function openVisionCamera(question){
+    visionQuestion = question || "Descreva o que você está vendo, de forma útil e breve.";
+    const key = localStorage.getItem("gemini_key");
+    if(!key){
+      visionSay(capAddress() + ", para eu enxergar preciso da sua chave do Gemini neste aparelho. Cole a chave no campo no topo da tela e peça de novo.");
+      return;
+    }
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      showVisionPanel("VISÃO");
+      visionStatus("Este navegador não libera a câmera aqui. Use o botão Enviar imagem/print.");
+      visionSay(capAddress() + ", este navegador não libera a câmera aqui. Toque em Enviar imagem ou print que eu analiso do mesmo jeito.");
+      return;
+    }
+    showVisionPanel("VISÃO — CÂMERA");
+    visionStatus("Abrindo a câmera… aponte e toque em Capturar e analisar.");
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false })
+      .then(function(stream){
+        visionStream = stream;
+        const v = document.getElementById("vision-video");
+        const img = document.getElementById("vision-preview");
+        if(img) img.style.display = "none";
+        if(v){ v.srcObject = stream; v.style.display = ""; }
+        const cap = document.getElementById("vision-capture-btn");
+        const can = document.getElementById("vision-cancel-btn");
+        if(cap) cap.style.display = "";
+        if(can) can.style.display = "";
+        visionStatus("Câmera aberta. Toque em Capturar e analisar quando estiver apontado.");
+      })
+      .catch(function(err){
+        stopVisionCamera();
+        const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+        visionStatus(denied
+          ? "Permissão de câmera negada. Libere a câmera nas configurações do navegador ou use Enviar imagem/print."
+          : "Não consegui abrir a câmera agora. Use Enviar imagem/print.");
+        visionSay(denied
+          ? capAddress() + ", a permissão da câmera foi negada. Libere a câmera nas configurações do navegador, ou toque em Enviar imagem que eu analiso a foto."
+          : capAddress() + ", não consegui abrir a câmera agora. Toque em Enviar imagem ou print que eu analiso do mesmo jeito.");
+      });
+  }
+
+  function captureVisionFrame(){
+    const v = document.getElementById("vision-video");
+    if(!v || !v.videoWidth){
+      visionStatus("A câmera ainda não mostrou imagem. Aguarde um instante e tente de novo.");
+      return;
+    }
+    const scale = Math.min(1, 1280 / v.videoWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(v.videoWidth * scale);
+    canvas.height = Math.round(v.videoHeight * scale);
+    canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+    stopVisionCamera();
+    showVisionPreview(dataUrl);
+    lastVisionImage = { mime: "image/jpeg", data: dataUrl.split(",")[1], desc: "" };
+    analyzeVision(visionQuestion);
+  }
+
+  function loadVisionFile(file, question){
+    if(!file || !/^image\//.test(file.type || "")){
+      visionSay(capAddress() + ", isso não parece uma imagem. Envie uma foto ou um print que eu analiso.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function(){
+      const img = new Image();
+      img.onload = function(){
+        const scale = Math.min(1, 1280 / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        showVisionPanel("VISÃO — IMAGEM");
+        showVisionPreview(dataUrl);
+        lastVisionImage = { mime: "image/jpeg", data: dataUrl.split(",")[1], desc: "" };
+        analyzeVision(question || "Descreva esta imagem ou print e destaque o que for importante. Se houver texto, resuma o essencial.");
+      };
+      img.onerror = function(){ visionSay(capAddress() + ", não consegui ler essa imagem. Tente outra, por favor."); };
+      img.src = reader.result;
+    };
+    reader.onerror = function(){ visionSay(capAddress() + ", não consegui ler esse arquivo. Tente de novo, por favor."); };
+    reader.readAsDataURL(file);
+  }
+
+  function analyzeVision(question){
+    const key = localStorage.getItem("gemini_key");
+    if(!key){
+      visionSay(capAddress() + ", para eu enxergar preciso da sua chave do Gemini neste aparelho. Cole a chave no campo no topo da tela e peça de novo.");
+      return;
+    }
+    if(!lastVisionImage){
+      visionSay(capAddress() + ", ainda não tenho imagem nesta sessão. Toque em Olhar ou envie uma imagem primeiro.");
+      return;
+    }
+    showVisionPanel("VISÃO");
+    visionStatus("Analisando a imagem…");
+    setBusy(true); setState("thinking");
+    const prompt = "Você é a Jarvis, assistente pessoal do Wesley, falando em português do Brasil, breve e útil, chamando-o de " + CONFIG.address + ". "
+      + "Analise a imagem e responda ao pedido dele: \"" + question + "\". "
+      + "Regras: nunca identifique quem é uma pessoa nem tente reconhecimento de identidade; se houver pessoa, descreva só genericamente. "
+      + "Não invente o que não dá para ver; se estiver ilegível ou incerto, diga. Se pedirem para ler texto, transcreva o texto visível. "
+      + "Números como dígitos. Sem markdown pesado, pois a resposta será falada.";
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function(){ controller.abort(); }, 30000);
+    fetch("https://generativelanguage.googleapis.com/v1beta/models/" + CONFIG.model + ":generateContent?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [
+          { text: prompt },
+          { inlineData: { mimeType: lastVisionImage.mime, data: lastVisionImage.data } }
+        ]}],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 800 }
+      }),
+      signal: controller.signal
+    })
+    .then(function(r){
+      if(!r.ok){
+        return r.json().catch(function(){ return null; }).then(function(data){
+          const err = new Error("http_error");
+          err.status = r.status;
+          err.detail = (data && data.error && data.error.message) || "";
+          throw err;
+        });
+      }
+      return r.json();
+    })
+    .then(function(data){
+      clearTimeout(timeoutId);
+      let text = "";
+      if(data && Array.isArray(data.candidates) && data.candidates.length){
+        const parts = data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+        if(Array.isArray(parts)){
+          text = parts.filter(function(pt){ return pt && pt.text; }).map(function(pt){ return pt.text; }).join(" ").trim();
+        }
+      }
+      if(!text) text = "Não consegui interpretar a imagem agora, " + CONFIG.address + ". Tente outra foto, com mais luz.";
+      lastVisionImage.desc = text;
+      visionStatus("Análise pronta. Pergunte sobre a foto ou diga “lembra disso” para guardar a descrição.");
+      recordHistory("assistant", text);
+      document.getElementById("resp-line").textContent = text;
+      setBusy(true); setState("speaking");
+      speak(text);
+    })
+    .catch(function(err){
+      clearTimeout(timeoutId);
+      let msg;
+      if(err && err.name === "AbortError") msg = "A análise demorou demais, " + CONFIG.address + ". Verifique a conexão e tente de novo.";
+      else if(err && (err.status === 400 || err.status === 403)) msg = "Sua chave do Gemini foi recusada, " + CONFIG.address + ". Confira a chave no topo da tela.";
+      else if(err && err.status === 429) msg = "Atingimos o limite gratuito da API agora, " + CONFIG.address + ". Aguarde um pouco e tente de novo.";
+      else if(err && err.status) msg = "A API respondeu com erro " + err.status + " na análise da imagem, " + CONFIG.address + ".";
+      else msg = "Não consegui me conectar para analisar a imagem, " + CONFIG.address + ".";
+      visionStatus(msg);
+      visionSay(msg);
+    });
+  }
+
+  // Comandos de visão por voz/texto. Retorna true se tratou.
+  function handleVisionCommand(text){
+    const norm = normalize(text).trim();
+    // Guardar a descrição da última imagem, só a pedido dele
+    if(/^(lembra|guarda|salva) disso$/.test(norm) || norm === "lembra disso ai"){
+      if(lastVisionImage && lastVisionImage.desc){
+        saveOrUpdateNote("meta", "Visto pela câmera: " + lastVisionImage.desc.slice(0, 40), lastVisionImage.desc);
+        visionSay("Guardado no Second Brain, " + CONFIG.address + ". Guardei só a descrição, não a imagem.");
+      } else {
+        visionSay(capAddress() + ", ainda não analisei nenhuma imagem nesta sessão para guardar. Toque em Olhar primeiro.");
+      }
+      return true;
+    }
+    // Enviar imagem/print
+    if(/(enviar|manda|mandar|anexar).*(imagem|foto|print)/.test(norm) || norm === "analisa esse print" || norm === "analisa essa imagem"){
+      showVisionPanel("VISÃO — IMAGEM");
+      visionStatus("Escolha a imagem ou o print. Também pode colar a imagem aqui na página.");
+      const input = document.getElementById("vision-file-input");
+      if(input) input.click();
+      return true;
+    }
+    // Abrir câmera / o que está vendo
+    if(norm.indexOf("o que voce esta vendo") !== -1 || norm.indexOf("o que voce ve") !== -1
+      || norm === "olha" || norm === "olhar" || norm.indexOf("olha pra mim") !== -1
+      || norm.indexOf("abre a camera") !== -1 || norm.indexOf("abrir a camera") !== -1){
+      openVisionCamera("Descreva o que você está vendo, de forma útil e breve.");
+      return true;
+    }
+    // Perguntas sobre a última imagem da sessão
+    const aboutImage = norm.indexOf("o que e isso") !== -1 || norm.indexOf("le esse texto") !== -1
+      || norm.indexOf("ler esse texto") !== -1 || norm.indexOf("leia esse texto") !== -1
+      || norm.indexOf("quanto custa") !== -1 || norm.indexOf("na foto") !== -1
+      || norm.indexOf("na imagem") !== -1 || norm.indexOf("nessa foto") !== -1
+      || norm.indexOf("nesse print") !== -1 || norm.indexOf("o que tem ai") !== -1;
+    if(aboutImage){
+      if(lastVisionImage){
+        analyzeVision(text);
+      } else if(norm.indexOf("o que e isso") !== -1 || norm.indexOf("le esse texto") !== -1 || norm.indexOf("quanto custa") !== -1){
+        openVisionCamera(text);
+      } else {
+        visionSay(capAddress() + ", ainda não tenho imagem nesta sessão. Toque em Olhar ou envie uma imagem primeiro.");
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function initVision(){
+    const look = document.getElementById("vision-look-btn");
+    if(look) look.addEventListener("click", function(){ openVisionCamera("Descreva o que você está vendo, de forma útil e breve."); });
+    const up = document.getElementById("vision-upload-btn");
+    const input = document.getElementById("vision-file-input");
+    if(up && input) up.addEventListener("click", function(){ input.click(); });
+    if(input) input.addEventListener("change", function(){
+      if(input.files && input.files[0]) loadVisionFile(input.files[0]);
+      input.value = "";
+    });
+    const cap = document.getElementById("vision-capture-btn");
+    if(cap) cap.addEventListener("click", captureVisionFrame);
+    const can = document.getElementById("vision-cancel-btn");
+    if(can) can.addEventListener("click", function(){ stopVisionCamera(); visionStatus("Câmera fechada."); });
+    const close = document.getElementById("vision-close-btn");
+    if(close) close.addEventListener("click", closeVisionPanel);
+    document.addEventListener("paste", function(e){
+      const items = e.clipboardData && e.clipboardData.items;
+      if(!items) return;
+      for(let i = 0; i < items.length; i++){
+        if(items[i].type && items[i].type.indexOf("image/") === 0){
+          const file = items[i].getAsFile();
+          if(file){ loadVisionFile(file); e.preventDefault(); }
+          break;
+        }
+      }
+    });
+    document.addEventListener("visibilitychange", function(){
+      if(document.hidden) stopVisionCamera();
+    });
+  }
+
   function processCommand(text){
     recordHistory("user", text);
     recordUsage(text); // auto-melhoria aprende com o uso
@@ -7850,7 +8137,7 @@
     if(briefingMode){
       briefingMode = false;
       try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
-      startBriefing(text); // formato do vídeo: partes faladas + cartões sincronizados
+      startBriefing(text); // partes faladas + cartões sincronizados
       return;
     }
 
@@ -7877,6 +8164,7 @@
     if(handleTrafficCommand(text)){ triageMode = false; return; }
     if(handleNewsCommand(text)){ triageMode = false; return; }
 
+    if(handleVisionCommand(text)){ triageMode = false; return; } // visão: câmera e imagem (antes do aprendizado: "lembra disso")
     // Modo vivo: escuta, lembretes e aprendizado explícito são locais.
     if(handleLiveCommand(text)){ triageMode = false; return; }
     if(handleReminderCommand(text)){ triageMode = false; return; }
@@ -8377,5 +8665,35 @@
     closeModal();
     renderGraph();
   }
+
+
+  /* v4.5 HUD: relógio do topo + telemetria com estados reais (sem inventar) */
+  function hudTick(){
+    if(document.hidden) return;
+    const now = new Date();
+    const pad = function(n){ return (n < 10 ? "0" : "") + n; };
+    const clock = document.getElementById("hud-clock");
+    if(clock) clock.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+    const orb = document.getElementById("orb");
+    const st = document.getElementById("status-line");
+    const tel = document.getElementById("tel-state");
+    if(tel && st) tel.textContent = st.textContent || "EM ESPERA";
+    const eq = document.getElementById("hud-eq");
+    if(eq && orb) eq.classList.toggle("active", /listening|speaking|voice-active/.test(orb.className));
+    const copy = function(fromId, toId){
+      const f = document.getElementById(fromId), t = document.getElementById(toId);
+      if(f && t) t.textContent = (f.textContent || "—").replace(/^☁️\s*/, "");
+    };
+    copy("key-status", "tel-key");
+    copy("cloud-status", "tel-cloud");
+    copy("google-status", "tel-google");
+    const voice = document.getElementById("tel-voice");
+    if(voice){
+      const ind = document.getElementById("live-listen-indicator");
+      voice.textContent = ind && ind.classList.contains("on") ? "ATIVO" : "EM ESPERA";
+    }
+  }
+  setInterval(hudTick, 1000);
+  hudTick();
 
 })();
