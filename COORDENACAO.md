@@ -26,6 +26,7 @@ Arquivo de coordenação. Nenhuma das duas roda dentro do app nem conversa ao vi
 
 - PR #1 (`trava-aprendizado-v4.3`, versão 4.3): correções da v4.2 e trava na auto-melhoria. Revisado e testado pela Muse em 12/12 — recomendado aprovar. Aguarda merge do Wesley.
 - `muse/visao` — visão por câmera e imagem/print (v4.4 provisória, reajustar no merge se o PR #1 entrar antes) — Muse.
+- `muse/hud` — visual central de comando igual às referências do Lucas Victor (orbe de filamentos, painéis de vidro ciano, telemetria), a partir de `muse/visao`, v4.5 provisória (reajustar no merge conforme a ordem dos PRs) — Muse.
 
 Formato para novas linhas: `branch — o que mexe — quem`.
 
@@ -51,3 +52,4 @@ Formato: `data · quem · o que fez · o que falta`.
 - 12/12 · Claude · criei este arquivo e abri o PR #1 · falta o Wesley revisar e fazer o merge.
 - 12/12 · Muse · revisei e testei o PR #1 (aprovado nos testes) e publiquei este arquivo no repositório a pedido do Wesley, para valer o fluxo de recados sem ele copiar e colar · falta o merge do PR #1 e o checklist de sincronização do Wesley.
 - 12/12 · Muse · branch `muse/visao`: ela enxerga por câmera ("o que você está vendo", botão Olhar) e por imagem/print enviado ou colado, perguntas sobre a última imagem, OCR pela visão, imagem só na sessão e descrição só vai à memória com "lembra disso" · falta o Wesley revisar o PR e fazer o merge (versão v4.4 provisória).
+- 12/12 · Muse · branch `muse/hud` (sobre `muse/visao`): redesenho visual HUD — fundo quase preto com grade/partículas, orbe oco de filamentos, painéis-satélite com dados reais (clima/agenda/e-mail/tarefas/lembretes), telemetria com estados reais, conversa em log VOCÊ ▸/JARVIS ▸; nenhuma função removida · falta o Wesley revisar o PR e fazer o merge (v4.5 provisória).

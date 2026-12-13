@@ -12,7 +12,7 @@
     model: "gemini-3.5-flash"
   };
 
-  const APP_VERSION = "4.4"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
+  const APP_VERSION = "4.5"; // versão exibida na tela de boot — manter igual ao ?v= do script no jarvis.html
 
   // Mostra a versão real do código na tela de boot (o texto fixo do HTML fica desatualizado).
   try{
@@ -8666,5 +8666,35 @@
     closeModal();
     renderGraph();
   }
+
+
+  /* v4.5 HUD: relógio do topo + telemetria com estados reais (sem inventar) */
+  function hudTick(){
+    if(document.hidden) return;
+    const now = new Date();
+    const pad = function(n){ return (n < 10 ? "0" : "") + n; };
+    const clock = document.getElementById("hud-clock");
+    if(clock) clock.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+    const orb = document.getElementById("orb");
+    const st = document.getElementById("status-line");
+    const tel = document.getElementById("tel-state");
+    if(tel && st) tel.textContent = st.textContent || "EM ESPERA";
+    const eq = document.getElementById("hud-eq");
+    if(eq && orb) eq.classList.toggle("active", /listening|speaking|voice-active/.test(orb.className));
+    const copy = function(fromId, toId){
+      const f = document.getElementById(fromId), t = document.getElementById(toId);
+      if(f && t) t.textContent = (f.textContent || "—").replace(/^☁️\s*/, "");
+    };
+    copy("key-status", "tel-key");
+    copy("cloud-status", "tel-cloud");
+    copy("google-status", "tel-google");
+    const voice = document.getElementById("tel-voice");
+    if(voice){
+      const ind = document.getElementById("live-listen-indicator");
+      voice.textContent = ind && ind.classList.contains("on") ? "ATIVO" : "EM ESPERA";
+    }
+  }
+  setInterval(hudTick, 1000);
+  hudTick();
 
 })();
