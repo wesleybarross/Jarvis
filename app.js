@@ -5110,8 +5110,7 @@
   }
 
   /* ===================== TELA DE DESBLOQUEIO (HUD) ===================== */
-  // Trava visual estilo HUD ao abrir o Jarvis, inspirada nas telas de
-  // desbloqueio dos assistentes de ficção: 4 animações (Clássico, Iris,
+  // Trava visual estilo HUD ao abrir o Jarvis: 4 animações (Clássico, Iris,
   // Dossiê e Corredor com câmera), código PIN opcional e detecção de rosto.
   // É uma trava de tela — a página continua pública, então não substitui a
   // senha do aparelho. O PIN é guardado só como hash (SHA-256) neste
@@ -6902,7 +6901,7 @@
     return promptParts.join("\n\n");
   }
 
-  /* ===================== BRIEFING EM PARTES (formato do vídeo) =====================
+  /* ===================== BRIEFING EM PARTES =====================
      "Bom dia" / "Resumo do dia" falado por partes, em sequência, com um
      cartão visual acendendo na tela conforme cada parte é falada:
      abertura -> clima -> agenda -> e-mails -> contas -> trânsito ->
@@ -8138,7 +8137,7 @@
     if(briefingMode){
       briefingMode = false;
       try{ localStorage.setItem(AUTO_BRIEFING_DAY_KEY, todayKey()); }catch(e){}
-      startBriefing(text); // formato do vídeo: partes faladas + cartões sincronizados
+      startBriefing(text); // partes faladas + cartões sincronizados
       return;
     }
 
