@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis — Assistente Pessoal">
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=30">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="boot-name">JARVIS</div>
     <div class="boot-hr"></div>
     <div class="boot-status">SINCRONIZANDO DADOS...</div>
-    <div class="boot-version">v4.1 · REBUILD</div>
+    <div class="boot-version">v4.4 · REBUILD</div>
   </div>
 
   <!-- ===== TELA 2: ATIVAÇÃO ===== -->
@@ -90,6 +90,26 @@
 
       <div class="car-row">
         <button id="car-mode-btn" type="button" title="Tela cheia simplificada para dirigir">🚗 Modo carro</button>
+      </div>
+
+      <div class="vision-row">
+        <button id="vision-look-btn" type="button" title="Abrir a câmera para ela ver">📷 Olhar</button>
+        <button id="vision-upload-btn" type="button" title="Enviar imagem ou print da tela">🖼️ Enviar imagem/print</button>
+        <input id="vision-file-input" type="file" accept="image/*" style="display:none">
+      </div>
+      <div id="vision-panel" class="vision-panel" style="display:none">
+        <div class="vision-head">
+          <span id="vision-title">VISÃO</span>
+          <button id="vision-close-btn" type="button" class="icon-btn" title="Fechar visão">✕</button>
+        </div>
+        <video id="vision-video" autoplay playsinline muted style="display:none"></video>
+        <img id="vision-preview" alt="Imagem enviada para análise" style="display:none">
+        <div id="vision-status" class="vision-status"></div>
+        <div class="vision-actions">
+          <button id="vision-capture-btn" type="button" style="display:none">Capturar e analisar</button>
+          <button id="vision-cancel-btn" type="button" style="display:none">Cancelar câmera</button>
+        </div>
+        <div class="vision-note">A imagem só é enviada quando você pede a análise. Não fica salva na nuvem nem na memória, a menos que você diga “lembra disso”.</div>
       </div>
 
       <div class="focus-row"><button id="focus-chip" type="button" style="display:none"></button></div>
@@ -607,7 +627,7 @@
     </div>
   </div>
 
-<script src="app.js?v=4.2"></script>
+<script src="app.js?v=4.4"></script>
 <script>
   // Service worker: deixa o app abrir offline (rede primeiro, cache de reserva)
   if("serviceWorker" in navigator){

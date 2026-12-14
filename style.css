@@ -916,3 +916,13 @@ body.focus-mode .live-cards, body.focus-mode .suggestion-row{opacity:.45}
   .reserve-details summary::after{content:"▾"; color:var(--accent); transition:transform .25s ease;}
   .reserve-details[open] summary::after{transform:rotate(180deg);}
   @media (prefers-reduced-motion: reduce){ .reserve-details summary::after{transition:none;} }
+
+/* ===== Visão (câmera e imagem) ===== */
+.vision-row{display:flex;gap:8px;justify-content:center;margin:8px 0 2px;flex-wrap:wrap}
+.vision-row button{cursor:pointer}
+.vision-panel{max-width:640px;margin:12px auto;padding:14px;border:1px solid rgba(120,200,255,.35);border-radius:14px;background:rgba(8,20,34,.72);text-align:center}
+.vision-head{display:flex;justify-content:space-between;align-items:center;letter-spacing:.14em;font-size:12px;opacity:.9;margin-bottom:10px}
+.vision-panel video,.vision-panel img{max-width:100%;max-height:52vh;border-radius:10px;display:block;margin:0 auto}
+.vision-status{margin:10px 0 4px;font-size:14px;line-height:1.45}
+.vision-actions{display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.vision-note{margin-top:10px;font-size:12px;opacity:.72;line-height:1.4}
